@@ -154,7 +154,7 @@ class PersonalController {
       if (first_name) personalData.first_name = first_name.trim();
       if (last_name) personalData.last_name = last_name.trim();
       if (email) personalData.email = email.trim();
-      if (phone !== undefined) personalData.phone = phone;
+      if (phone !== undefined) personalData.phone = phone && String(phone).trim() ? String(phone).trim() : null;
       if (position_id !== undefined || cargo_id !== undefined) {
         personalData.position_id = position_id !== undefined ? position_id : cargo_id;
         personalData.cargo_id = personalData.position_id;

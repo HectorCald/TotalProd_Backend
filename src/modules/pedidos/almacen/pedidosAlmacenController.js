@@ -205,6 +205,16 @@ class pedidosAlmacenController {
     });
   }
 
+  // Obtener cantidad y suma total de pedidos por mes del año actual
+  static async getPedidosAnuales(req, res) {
+    return pedidosAlmacenController._handleRequest(res, 'getPedidosAnuales', req, async () => {
+      const { sucu_id } = req.query;
+      return await pedidosAlmacen.getPedidosAnuales(sucu_id);
+    }, {
+      validateSucuId: true
+    });
+  }
+
   // Actualizar estado del pedido
   static async updateEstado(req, res) {
     const { id } = req.params;

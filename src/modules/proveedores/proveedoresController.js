@@ -83,9 +83,20 @@ class proveedoresController {
     });
   }
 
+  static _validateCalification(rawCalification) {
+    if (rawCalification === undefined || rawCalification === null || String(rawCalification).trim() === '') {
+      return { valid: true, value: 1 };
+    }
+    const num = Number(String(rawCalification).trim().replace(',', '.'));
+    if (isNaN(num) || !isFinite(num) || num < 0 || num > 5) {
+      return { valid: false, message: 'La calificación debe ser un valor entre 0 y 5' };
+    }
+    return { valid: true, value: Math.round(num) };
+  }
+
   // Crear un proveedor
   static async create(req, res) {
-    const { name, phone, direccion, description, location, sucu_id, branch_id } = req.body;
+    const { name, phone, description, calification, sucu_id, branch_id } = req.body;
     const targetBranchId = branch_id || sucu_id;
 
     if (!name || !name.trim()) {
@@ -95,13 +106,20 @@ class proveedoresController {
       });
     }
 
+    const calificationValidation = proveedoresController._validateCalification(calification);
+    if (!calificationValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: calificationValidation.message
+      });
+    }
+
     return proveedoresController._handleRequest(res, 'create', req, async () => {
       return await proveedor.create({
         name: name.trim(),
         phone: phone?.trim() || null,
-        direccion: direccion?.trim() || null,
         description: description?.trim() || null,
-        location: location || null
+        calification: calificationValidation.value
       }, targetBranchId);
     }, {
       validateSucuId: true,
@@ -124,7 +142,7 @@ class proveedoresController {
 
   // Actualizar un proveedor
   static async update(req, res) {
-    const { name, phone, direccion, description, location } = req.body;
+    const { name, phone, description, calification } = req.body;
 
     if (!name || !name.trim()) {
       return res.status(400).json({
@@ -133,14 +151,23 @@ class proveedoresController {
       });
     }
 
+    const calificationValidation = calification !== undefined
+      ? proveedoresController._validateCalification(calification)
+      : { valid: true, value: undefined };
+    if (!calificationValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: calificationValidation.message
+      });
+    }
+
     return proveedoresController._handleRequest(res, 'update', req, async () => {
       const { id } = req.params;
       return await proveedor.update(id, {
         name: name.trim(),
         phone: phone?.trim() || null,
-        direccion: direccion?.trim() || null,
         description: description?.trim() || null,
-        location: location || null
+        ...(calificationValidation.value !== undefined ? { calification: calificationValidation.value } : {})
       });
     }, {
       validateProveedorId: true,
@@ -157,6 +184,17 @@ class proveedoresController {
     }, {
       validateProveedorId: true,
       successMessage: 'Proveedor obtenido exitosamente'
+    });
+  }
+
+  // Contar productos diferentes comprados a un proveedor según pedidos de acopio
+  static async getCantidadProductosByProveedor(req, res) {
+    return proveedoresController._handleRequest(res, 'getCantidadProductosByProveedor', req, async () => {
+      const { id } = req.params;
+      return await proveedor.getCantidadProductosByProveedor(id);
+    }, {
+      validateProveedorId: true,
+      successMessage: 'Cantidad de productos obtenida exitosamente'
     });
   }
 }

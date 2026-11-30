@@ -11,6 +11,9 @@ class clients {
     this.description_location = data.description_location;
     this.description = data.description;
     this.total_orders = data.total_orders;
+    this.fee = data.Fee !== undefined && data.Fee !== null
+      ? Number(data.Fee)
+      : (data.fee !== undefined && data.fee !== null ? Number(data.fee) : 0);
     this.is_active = data.is_active !== undefined ? data.is_active : true;
     this.created_at = data.created_at;
     this.branch_id = data.branch_id || data.sucu_id;
@@ -21,6 +24,15 @@ class clients {
     if (value === 'false' || value === '0' || value === 0 || value === 'inactivo') return false;
     if (value === 'true' || value === '1' || value === 1 || value === 'activo') return true;
     return Boolean(value);
+  }
+
+  static _parseFee(value) {
+    if (value === undefined || value === null || String(value).trim() === '') return 0;
+    const normalized = String(value).trim().replace(',', '.');
+    const parsed = parseFloat(normalized);
+    if (isNaN(parsed) || !isFinite(parsed)) return 0;
+    const clamped = Math.max(0, Math.min(100, parsed));
+    return Math.round(clamped * 100) / 100;
   }
 
   static _formatPoint(location) {
@@ -39,6 +51,15 @@ class clients {
       return `(${parts[0]},${parts[1]})`;
     }
     return String(location);
+  }
+
+  static _normalizeClient(row) {
+    if (!row) return row;
+    const rawFee = row.Fee !== undefined && row.Fee !== null ? row.Fee : row.fee;
+    return {
+      ...row,
+      fee: rawFee !== undefined && rawFee !== null ? Number(rawFee) : 0
+    };
   }
 
   // Método para obtener todos los clientes de una sucursal
@@ -68,7 +89,7 @@ class clients {
         throw new Error(`No se pudo obtener los clientes: ${error.message}`);
       }
 
-      return data || [];
+      return (data || []).map(clients._normalizeClient);
     } catch (error) {
       throw new Error('No se pudo obtener los clientes');
     }
@@ -85,6 +106,7 @@ class clients {
         phone: clientData.phone || null,
         description: clientData.description || null,
         total_orders: clientData.total_orders || 0,
+        ...(clientData.fee !== undefined ? { Fee: clients._parseFee(clientData.fee) } : {}),
         location: clients._formatPoint(clientData.location),
         description_location: clientData.description_location || null,
         is_active: activeInput !== undefined ? clients._parseBoolean(activeInput) : true,
@@ -97,11 +119,12 @@ class clients {
         .select();
 
       if (error) {
+        console.error('Error de Supabase en clients.create:', error);
         throw new Error('No se pudo crear el cliente');
       }
 
       if (data && data.length > 0) {
-        return data[0];
+        return clients._normalizeClient(data[0]);
       } else {
         throw new Error('No se pudo crear el cliente');
       }
@@ -148,6 +171,7 @@ class clients {
         phone: clientData.phone || null,
         description: clientData.description || null,
         total_orders: clientData.total_orders || 0,
+        ...(clientData.fee !== undefined ? { Fee: clients._parseFee(clientData.fee) } : {}),
         location: clients._formatPoint(clientData.location),
         description_location: clientData.description_location || null,
         ...(activeInput !== undefined ? { is_active: clients._parseBoolean(activeInput) } : {})
@@ -160,11 +184,12 @@ class clients {
         .select();
 
       if (error) {
+        console.error('Error de Supabase en clients.update:', error);
         throw new Error('No se pudo actualizar el cliente');
       }
 
       if (data && data.length > 0) {
-        return data[0];
+        return clients._normalizeClient(data[0]);
       } else {
         throw new Error('No se pudo actualizar el cliente');
       }
@@ -197,7 +222,8 @@ class clients {
       for (const batch of batches) {
         const batchPromises = batch.map(async (clienteData) => {
           try {
-            const { id, name, phone, description, total_orders, location, description_location } = clienteData;
+            const { id, name, phone, description, total_orders, fee, Fee, location, description_location } = clienteData;
+            const resolvedFee = fee !== undefined ? fee : Fee;
 
             if (!id || !String(id).trim()) {
               throw new Error('ID del cliente es requerido');
@@ -216,6 +242,7 @@ class clients {
               phone: phone !== undefined && phone !== null && String(phone).trim() !== '' ? String(phone).trim() : null,
               description: description !== undefined && description !== null && String(description).trim() !== '' ? String(description).trim() : null,
               total_orders: isNaN(parsedOrders) ? 0 : parsedOrders,
+              ...(resolvedFee !== undefined ? { Fee: clients._parseFee(resolvedFee) } : {}),
               location: clients._formatPoint(location),
               description_location: description_location !== undefined && description_location !== null && String(description_location).trim() !== '' ? String(description_location).trim() : null
             };
@@ -236,9 +263,10 @@ class clients {
             }
 
             if (data && data.length > 0) {
+              const normalized = clients._normalizeClient(data[0]);
               resultados.actualizados++;
-              resultados.clientes.push(data[0]);
-              return { success: true, id, data: data[0] };
+              resultados.clientes.push(normalized);
+              return { success: true, id, data: normalized };
             } else {
               throw new Error(`Cliente ${id} no encontrado`);
             }
@@ -315,7 +343,7 @@ class clients {
         throw new Error('Cliente no encontrado');
       }
 
-      return data;
+      return clients._normalizeClient(data);
     } catch (error) {
       throw error;
     }

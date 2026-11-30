@@ -9,6 +9,7 @@ router.use(requireAuth);
 router.get('/', pedidosAlmacenController.getAll);
 router.post('/', pedidosAlmacenController.create);
 router.get('/solicitantes-unicos', pedidosAlmacenController.getSolicitantesUnicos);
+router.get('/pedidos-anuales', pedidosAlmacenController.getPedidosAnuales);
 router.get('/:id/productos', pedidosAlmacenController.getProductos);
 router.get('/:id', pedidosAlmacenController.getById);
 router.put('/:id', pedidosAlmacenController.update);

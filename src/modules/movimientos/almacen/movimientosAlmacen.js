@@ -1,6 +1,6 @@
 const { supabase } = require('../../../config/supabase');
 const deudas = require('../../deudas/deudas');
-const { aplicarFiltroFecha } = require('../../../utils/fechaRangeHelper');
+const { aplicarFiltroFecha, obtenerFechaBolivia, calcularResumenAnualPorMes, sumarPorMetodoEnRango } = require('../../../utils/fechaRangeHelper');
 
 class movimientosAlmacen {
 
@@ -236,6 +236,147 @@ class movimientosAlmacen {
         }
     }
 
+    // Obtener cantidad y total de ventas (salidas no anuladas) por mes del año actual
+    // y el top 6 de categorías más vendidas en el mes actual
+    static async getVentasAnuales(sucuId) {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'El ID de la sucursal es requerido' };
+            }
+
+            const hoyBolivia = obtenerFechaBolivia(new Date());
+            const mesActualStr = hoyBolivia.slice(5, 7);
+            const movimientoIdsMesActual = [];
+
+            const resumenAnual = await calcularResumenAnualPorMes({
+                buildQuery: () => supabase
+                    .from('movimientos_almacen')
+                    .select('id, fecha, total')
+                    .eq('sucu_id', sucuId)
+                    .eq('type', 'salida')
+                    .neq('estado', 'anulado'),
+                campoFecha: 'fecha',
+                campoValor: 'total',
+                onRow: (row, fechaBase) => {
+                    if (fechaBase.slice(5, 7) === mesActualStr && row.id) {
+                        movimientoIdsMesActual.push(row.id);
+                    }
+                }
+            });
+
+            let totalProductosMesActual = 0;
+            let top6Categorias = [];
+
+            if (movimientoIdsMesActual.length > 0) {
+                const cantidadesPorProducto = new Map();
+                const chunkSize = 100;
+                const pageSize = 1000;
+
+                for (let i = 0; i < movimientoIdsMesActual.length; i += chunkSize) {
+                    const chunk = movimientoIdsMesActual.slice(i, i + chunkSize);
+                    let offset = 0;
+
+                    while (true) {
+                        const { data: detalles, error: detError } = await supabase
+                            .from('movimiento_almacen_producto')
+                            .select('producto_almacen_id, cantidad')
+                            .in('movimiento_almacen_id', chunk)
+                            .order('id', { ascending: true })
+                            .range(offset, offset + pageSize - 1);
+
+                        if (detError) {
+                            return { success: false, message: 'Error al obtener detalles de ventas del mes', error: detError };
+                        }
+
+                        if (!detalles || detalles.length === 0) break;
+
+                        for (const item of detalles) {
+                            const cant = Number(item.cantidad) || 0;
+                            totalProductosMesActual += cant;
+                            if (item.producto_almacen_id) {
+                                cantidadesPorProducto.set(
+                                    item.producto_almacen_id,
+                                    (cantidadesPorProducto.get(item.producto_almacen_id) || 0) + cant
+                                );
+                            }
+                        }
+
+                        if (detalles.length < pageSize) break;
+                        offset += pageSize;
+                    }
+                }
+
+                const productoIds = Array.from(cantidadesPorProducto.keys());
+                if (productoIds.length > 0) {
+                    const categoriasMap = new Map();
+                    const prodChunkSize = 200;
+
+                    for (let i = 0; i < productoIds.length; i += prodChunkSize) {
+                        const prodChunk = productoIds.slice(i, i + prodChunkSize);
+                        const { data: productosData, error: prodError } = await supabase
+                            .from('products_almacen')
+                            .select(`
+                                id,
+                                category_almacen:category_id (id, name),
+                                producto_categoria (
+                                    category_almacen:categoria_id (id, name)
+                                )
+                            `)
+                            .in('id', prodChunk);
+
+                        if (prodError) {
+                            return { success: false, message: 'Error al obtener categorías de productos vendidos', error: prodError };
+                        }
+
+                        for (const prod of (productosData || [])) {
+                            const cantProd = cantidadesPorProducto.get(prod.id) || 0;
+                            if (cantProd <= 0) continue;
+
+                            const catsUnicas = new Map();
+                            if (Array.isArray(prod.producto_categoria) && prod.producto_categoria.length > 0) {
+                                for (const pc of prod.producto_categoria) {
+                                    if (pc.category_almacen?.id && pc.category_almacen?.name) {
+                                        catsUnicas.set(pc.category_almacen.id, pc.category_almacen.name);
+                                    }
+                                }
+                            } else if (prod.category_almacen?.id && prod.category_almacen?.name) {
+                                catsUnicas.set(prod.category_almacen.id, prod.category_almacen.name);
+                            }
+
+                            for (const [catId, catNombre] of catsUnicas.entries()) {
+                                const actual = categoriasMap.get(catId) || { nombre: catNombre, valor: 0 };
+                                actual.valor += cantProd;
+                                categoriasMap.set(catId, actual);
+                            }
+                        }
+                    }
+
+                    top6Categorias = Array.from(categoriasMap.values())
+                        .sort((a, b) => (b.valor - a.valor) || a.nombre.localeCompare(b.nombre))
+                        .slice(0, 6)
+                        .map(cat => ({
+                            nombre: cat.nombre,
+                            valor: Math.round(cat.valor * 100) / 100
+                        }));
+                }
+            }
+
+            return {
+                success: true,
+                data: {
+                    resumenAnual,
+                    categoriasMesActual: {
+                        totalProductos: Math.round(totalProductosMesActual * 100) / 100,
+                        categorias: top6Categorias
+                    }
+                }
+            };
+        } catch (error) {
+            console.error('Error en MovimientosAlmacen.getVentasAnuales:', error);
+            return { success: false, message: 'Error interno del servidor', error };
+        }
+    }
+
     // Obtener los 10 productos más vendidos en un rango de fechas
     static async getTopProductosVendidos(sucuId, filtroFecha = null, estado = 'finalizado') {
         try {
@@ -318,6 +459,130 @@ class movimientosAlmacen {
         }
     }
 
+    // Obtener los 10 clientes con mayor monto total de compra en un rango de fechas
+    static async getTopClientesCompradores(sucuId, filtroFecha = null, estado = 'finalizado') {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'El ID de la sucursal es requerido' };
+            }
+
+            const totalesPorCliente = new Map();
+            const pageSize = 1000;
+            let offset = 0;
+
+            while (true) {
+                let query = supabase
+                    .from('movimientos_almacen')
+                    .select('cliente_id, total')
+                    .eq('sucu_id', sucuId)
+                    .eq('type', 'salida')
+                    .not('cliente_id', 'is', null);
+
+                if (estado) {
+                    query = query.eq('estado', estado);
+                } else {
+                    query = query.neq('estado', 'anulado');
+                }
+
+                query = aplicarFiltroFecha(query, 'fecha', filtroFecha);
+                query = query.order('id', { ascending: true }).range(offset, offset + pageSize - 1);
+
+                const { data: movimientos, error: movError } = await query;
+                if (movError) {
+                    return { success: false, message: 'Error al obtener movimientos de clientes', error: movError };
+                }
+
+                if (!movimientos || movimientos.length === 0) break;
+
+                for (const mov of movimientos) {
+                    const clienteId = mov.cliente_id;
+                    if (!clienteId) continue;
+
+                    let totalVal = mov.total;
+                    if (typeof totalVal === 'string') {
+                        totalVal = parseFloat(totalVal.replace(',', '.')) || 0;
+                    } else {
+                        totalVal = parseFloat(totalVal) || 0;
+                    }
+
+                    const actual = totalesPorCliente.get(clienteId) || { total: 0, compras: 0 };
+                    actual.total += totalVal;
+                    actual.compras += 1;
+                    totalesPorCliente.set(clienteId, actual);
+                }
+
+                if (movimientos.length < pageSize) break;
+                offset += pageSize;
+            }
+
+            if (totalesPorCliente.size === 0) return { success: true, data: [] };
+
+            const top10Entries = Array.from(totalesPorCliente.entries())
+                .sort((a, b) => b[1].total - a[1].total)
+                .slice(0, 10);
+
+            const top10Ids = top10Entries.map(([clienteId]) => clienteId);
+
+            const { data: clientesData, error: clientError } = await supabase
+                .from('clients')
+                .select('id, name')
+                .in('id', top10Ids);
+
+            if (clientError) {
+                return { success: false, message: 'Error al obtener información de clientes', error: clientError };
+            }
+
+            const nombresMap = new Map((clientesData || []).map(c => [c.id, c.name]));
+
+            const resultado = top10Entries.map(([clienteId, info]) => ({
+                id: clienteId,
+                name: nombresMap.get(clienteId) || 'Cliente desconocido',
+                total: Math.round(info.total * 100) / 100,
+                compras: info.compras
+            }));
+
+            return { success: true, data: resultado };
+        } catch (error) {
+            console.error('Error en MovimientosAlmacen.getTopClientesCompradores:', error);
+            return { success: false, message: 'Error interno del servidor', error };
+        }
+    }
+
+    // Obtener solo totales (general y por método de pago) para Balance
+    static async getResumenBalance(sucuId, tipo = 'salida', filtroFecha = null, estado = 'finalizado') {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'El ID de la sucursal es requerido' };
+            }
+
+            const data = await sumarPorMetodoEnRango({
+                buildQuery: () => {
+                    let query = supabase
+                        .from('movimientos_almacen')
+                        .select('metodo_pago, total')
+                        .eq('sucu_id', sucuId);
+
+                    if (tipo) query = query.eq('type', tipo);
+                    if (estado) {
+                        query = query.eq('estado', estado);
+                    } else {
+                        query = query.neq('estado', 'anulado');
+                    }
+                    return query;
+                },
+                campoFecha: 'fecha',
+                campoMetodo: 'metodo_pago',
+                campoValor: 'total',
+                filtroFecha
+            });
+
+            return { success: true, data };
+        } catch (error) {
+            console.error('Error en MovimientosAlmacen.getResumenBalance:', error);
+            return { success: false, message: 'Error interno del servidor', error };
+        }
+    }
+
     // Obtener movimiento por ID con detalles
     static async getById(id) {
         try {
@@ -326,7 +591,7 @@ class movimientosAlmacen {
                 .select(`
                     *,
                     cliente:clients(id, name, total_orders),
-                    proveedor:suppliers(id, name, total_orders),
+                    proveedor:suppliers(id, name),
                     precio:prices_types(id, name),
                     sucursal:sucu_id(id, name),
                     user:user_id(id, first_name, last_name),
@@ -437,37 +702,7 @@ class movimientosAlmacen {
                 total
             } = movimientoData;
 
-            const formatPoint = (loc) => {
-                if (!loc) return null;
-                if (typeof loc === 'object') {
-                    const lat = Number(loc.x ?? loc.lat);
-                    const lng = Number(loc.y ?? loc.lng);
-                    if (
-                        (loc.x !== undefined || loc.lat !== undefined) &&
-                        (loc.y !== undefined || loc.lng !== undefined) &&
-                        !Number.isNaN(lat) &&
-                        !Number.isNaN(lng) &&
-                        (lat !== 0 || lng !== 0)
-                    ) {
-                        return `(${lat},${lng})`;
-                    }
-                    return null;
-                }
-                const raw = String(loc).trim();
-                if (!raw || raw === 'null' || raw === 'undefined') return null;
-                const clean = raw.replace(/[()]/g, '');
-                const parts = clean.split(',').map((p) => p.trim());
-                if (parts.length === 2 && parts[0] !== '' && parts[1] !== '') {
-                    const lat = Number(parts[0]);
-                    const lng = Number(parts[1]);
-                    if (!Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
-                        return `(${lat},${lng})`;
-                    }
-                }
-                return null;
-            };
-
-            const ubicacionFormateada = formatPoint(ubicacion);
+            const ubicacionFormateada = movimientosAlmacen._formatPoint(ubicacion);
 
             // Validación estricta para ventas (salidas): no permitir registrar movimiento sin ubicación GPS válida
             if (type === 'salida' && !ubicacionFormateada) {
@@ -493,7 +728,7 @@ class movimientosAlmacen {
                     };
                 }
 
-                if (!formatPoint(cliente.location)) {
+                if (!movimientosAlmacen._formatPoint(cliente.location)) {
                     return {
                         success: false,
                         message: 'Error de ubicación: el cliente seleccionado no tiene ubicación GPS registrada. Activa tu ubicación para continuar.'
@@ -502,12 +737,6 @@ class movimientosAlmacen {
 
                 numeroOrdenFinal = (cliente.total_orders || 0) + 1;
                 await supabase.from('clients').update({ total_orders: numeroOrdenFinal }).eq('id', cliente_id);
-            } else if (type === 'entrada' && proveedor_id) {
-                const { data: proveedor } = await supabase.from('suppliers').select('name, total_orders').eq('id', proveedor_id).single();
-                if (proveedor) {
-                    numeroOrdenFinal = (proveedor.total_orders || 0) + 1;
-                    await supabase.from('suppliers').update({ total_orders: numeroOrdenFinal }).eq('id', proveedor_id);
-                }
             }
 
             const prefix = type === 'entrada' ? 'MAE-' : 'MAV-';
@@ -980,19 +1209,6 @@ class movimientosAlmacen {
                 }
             }
 
-            // Restar 1 al total_orders del proveedor si existe
-            if (movimiento.proveedor_id) {
-                const { data: proveedor } = await supabase
-                    .from('suppliers')
-                    .select('total_orders')
-                    .eq('id', movimiento.proveedor_id)
-                    .single();
-                if (proveedor) {
-                    const nuevoTotal = Math.max(0, (proveedor.total_orders || 0) - 1);
-                    await supabase.from('suppliers').update({ total_orders: nuevoTotal }).eq('id', movimiento.proveedor_id);
-                }
-            }
-
             return { success: true, message: 'Movimiento anulado correctamente' };
         } catch (error) {
             console.error('Error en anular:', error);
@@ -1000,7 +1216,37 @@ class movimientosAlmacen {
         }
     }
 
-    // Actualizar solo método de pago, cliente y concepto de un movimiento
+    static _formatPoint(loc) {
+        if (!loc) return null;
+        if (typeof loc === 'object') {
+            const lat = Number(loc.x ?? loc.lat);
+            const lng = Number(loc.y ?? loc.lng);
+            if (
+                (loc.x !== undefined || loc.lat !== undefined) &&
+                (loc.y !== undefined || loc.lng !== undefined) &&
+                !Number.isNaN(lat) &&
+                !Number.isNaN(lng) &&
+                (lat !== 0 || lng !== 0)
+            ) {
+                return `(${lat},${lng})`;
+            }
+            return null;
+        }
+        const raw = String(loc).trim();
+        if (!raw || raw === 'null' || raw === 'undefined') return null;
+        const clean = raw.replace(/[()]/g, '');
+        const parts = clean.split(',').map((p) => p.trim());
+        if (parts.length === 2 && parts[0] !== '' && parts[1] !== '') {
+            const lat = Number(parts[0]);
+            const lng = Number(parts[1]);
+            if (!Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                return `(${lat},${lng})`;
+            }
+        }
+        return null;
+    }
+
+    // Actualizar método de pago, cliente, concepto y ubicación de un movimiento
     static async update(movimientoId, updateData = {}) {
         try {
             const { data: movimiento, error: movimientoError } = await supabase
@@ -1017,7 +1263,7 @@ class movimientosAlmacen {
                 return { success: false, message: 'No se puede editar un movimiento anulado' };
             }
 
-            const { metodo_pago, cliente_id, concepto } = updateData;
+            const { metodo_pago, cliente_id, concepto, ubicacion } = updateData;
             const dbData = {};
 
             if (metodo_pago !== undefined) {
@@ -1038,6 +1284,18 @@ class movimientosAlmacen {
                     : null;
             }
 
+            if (ubicacion !== undefined) {
+                if (ubicacion === null || String(ubicacion).trim() === '') {
+                    dbData.ubicacion = null;
+                } else {
+                    const ubicacionFormateada = movimientosAlmacen._formatPoint(ubicacion);
+                    if (!ubicacionFormateada) {
+                        return { success: false, message: 'Formato de ubicación no válido' };
+                    }
+                    dbData.ubicacion = ubicacionFormateada;
+                }
+            }
+
             if (Object.keys(dbData).length === 0) {
                 return { success: false, message: 'No se enviaron campos válidos para actualizar' };
             }
@@ -1051,6 +1309,7 @@ class movimientosAlmacen {
                     metodo_pago,
                     cliente_id,
                     concepto,
+                    ubicacion,
                     cliente:clients(id, name, total_orders)
                 `)
                 .single();
@@ -1067,6 +1326,7 @@ class movimientosAlmacen {
                     metodo_pago: data.metodo_pago,
                     cliente_id: data.cliente_id,
                     concepto: data.concepto,
+                    ubicacion: data.ubicacion || null,
                     cliente: data.cliente || null
                 }
             };
@@ -1093,7 +1353,7 @@ class movimientosAlmacen {
                 .select(`
                     *,
                     cliente:clients(id, name, total_orders),
-                    proveedor:suppliers(id, name, total_orders),
+                    proveedor:suppliers(id, name),
                     precio:prices_types(id, name),
                     sucursal:sucu_id(id, name),
                     user:user_id(id, first_name, last_name),

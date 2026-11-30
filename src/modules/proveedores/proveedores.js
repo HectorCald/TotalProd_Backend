@@ -7,12 +7,29 @@ class proveedores {
     this.id = data.id;
     this.name = data.name;
     this.phone = data.phone;
-    this.location = data.location;
     this.description = data.description;
-    this.total_orders = data.total_orders;
+    this.calification = data.calification !== undefined && data.calification !== null
+      ? Number(data.calification)
+      : 1;
     this.created_at = data.created_at;
     this.branch_id = data.branch_id || data.sucu_id;
     this.sucu_id = this.branch_id;
+  }
+
+  static _parseCalification(value, defaultValue = 1) {
+    if (value === undefined || value === null || String(value).trim() === '') return defaultValue;
+    const normalized = String(value).trim().replace(',', '.');
+    const parsed = parseFloat(normalized);
+    if (isNaN(parsed) || !isFinite(parsed)) return defaultValue;
+    return Math.max(0, Math.min(5, Math.round(parsed)));
+  }
+
+  static _normalizeProveedor(row) {
+    if (!row) return row;
+    return {
+      ...row,
+      calification: row.calification !== undefined && row.calification !== null ? Number(row.calification) : 1
+    };
   }
 
   // Método para obtener todos los proveedores de una sucursal
@@ -31,8 +48,8 @@ class proveedores {
         console.error('Error de Supabase en proveedores.getAll:', error);
         throw new Error(`No se pudo obtener los proveedores: ${error.message}`);
       }
-      
-      return data;
+
+      return (data || []).map(proveedores._normalizeProveedor);
     } catch (error) {
       console.error('Error al obtener los proveedores:', error);
       throw new Error('No se pudo obtener los proveedores');
@@ -42,33 +59,26 @@ class proveedores {
   // Crear un proveedor
   static async create(proveedorData, branchId) {
     try {
-      
-      // Preparar datos para la base de datos
       const dbData = {
         name: proveedorData.name,
         phone: proveedorData.phone || null,
         description: proveedorData.description || null,
-        total_orders: 0,
+        calification: proveedores._parseCalification(proveedorData.calification, 1),
         branch_id: branchId,
       };
 
-      // Si hay location, usarla directamente
-      if (proveedorData.location) {
-        dbData.location = proveedorData.location;
-      }
-
       const { data, error } = await supabase
-          .from('suppliers')
+        .from('suppliers')
         .insert([dbData])
         .select();
 
       if (error) {
-        console.error('Error de Supabase:', error);
+        console.error('Error de Supabase en proveedores.create:', error);
         throw new Error('No se pudo crear el proveedor');
       }
 
       if (data && data.length > 0) {
-        return data[0];
+        return proveedores._normalizeProveedor(data[0]);
       } else {
         throw new Error('No se pudo crear el proveedor');
       }
@@ -88,10 +98,10 @@ class proveedores {
       const { error } = await supabase
         .from('suppliers')
         .delete()
-        .eq('id', id)
+        .eq('id', id);
 
       if (error) {
-        console.error('Error de Supabase:', error);
+        console.error('Error de Supabase en proveedores.delete:', error);
         throw new Error('No se pudo eliminar el proveedor');
       }
 
@@ -109,31 +119,28 @@ class proveedores {
         throw new Error('ID del proveedor es requerido');
       }
 
-      // Preparar datos para la base de datos
       const dbData = {
         name: proveedorData.name,
         phone: proveedorData.phone || null,
-        description: proveedorData.description || null
+        description: proveedorData.description || null,
+        ...(proveedorData.calification !== undefined
+          ? { calification: proveedores._parseCalification(proveedorData.calification, 1) }
+          : {})
       };
 
-      // Si hay location, usarla directamente
-      if (proveedorData.location) {
-        dbData.location = proveedorData.location;
-      }
-
       const { data, error } = await supabase
-          .from('suppliers')
+        .from('suppliers')
         .update(dbData)
         .eq('id', id)
         .select();
 
       if (error) {
-        console.error('Error de Supabase:', error);
+        console.error('Error de Supabase en proveedores.update:', error);
         throw new Error('No se pudo actualizar el proveedor');
       }
 
       if (data && data.length > 0) {
-        return data[0];
+        return proveedores._normalizeProveedor(data[0]);
       } else {
         throw new Error('No se pudo actualizar el proveedor');
       }
@@ -157,7 +164,7 @@ class proveedores {
         .single();
 
       if (error) {
-        console.error('Error de Supabase:', error);
+        console.error('Error de Supabase en proveedores.getById:', error);
         throw new Error('No se pudo obtener el proveedor');
       }
 
@@ -165,9 +172,42 @@ class proveedores {
         throw new Error('Proveedor no encontrado');
       }
 
-      return data;
+      return proveedores._normalizeProveedor(data);
     } catch (error) {
       console.error('Error al obtener el proveedor:', error);
+      throw error;
+    }
+  }
+
+  // Contar cuántos productos diferentes se pidieron/compraron a un proveedor según pedidos de acopio
+  static async getCantidadProductosByProveedor(proveedorId) {
+    try {
+      if (!proveedorId) {
+        throw new Error('ID del proveedor es requerido');
+      }
+
+      const { data, error } = await supabase
+        .from('pedidos_acopio')
+        .select('producto_acopio_id, gasto:gasto_id!inner(proveedor_id)')
+        .eq('gasto.proveedor_id', proveedorId)
+        .not('producto_acopio_id', 'is', null);
+
+      if (error) {
+        console.error('Error de Supabase en proveedores.getCantidadProductosByProveedor:', error);
+        throw new Error(`No se pudo contar los productos del proveedor: ${error.message}`);
+      }
+
+      const distinctProductIds = new Set(
+        (data || [])
+          .map((row) => row.producto_acopio_id)
+          .filter(Boolean)
+      );
+
+      return {
+        cantidad_productos: distinctProductIds.size
+      };
+    } catch (error) {
+      console.error('Error al contar los productos del proveedor:', error);
       throw error;
     }
   }

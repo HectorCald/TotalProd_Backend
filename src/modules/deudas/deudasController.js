@@ -102,6 +102,20 @@ class deudasController {
     });
   }
 
+  // Obtener solo el saldo pendiente total para Balance
+  static async getResumenBalance(req, res) {
+    return deudasController._handleRequest(res, 'getResumenBalance', req, async () => {
+      const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+      const { fecha_inicio, fecha_fin, inicio, fin } = req.query;
+      const filtroFecha = (fecha_inicio || fecha_fin || inicio || fin)
+        ? { inicio: fecha_inicio || inicio || null, fin: fecha_fin || fin || null }
+        : parseFiltroFecha(req.query);
+      return await deudas.getResumenBalance(sucu_id, filtroFecha);
+    }, {
+      validateSucuId: true
+    });
+  }
+
   // Obtener todas las deudas con paginación
   static async getAll(req, res) {
     return deudasController._handleRequest(res, 'getAll', req, async () => {
@@ -130,6 +144,21 @@ class deudasController {
       return await deudas.getById(id);
     }, {
       validateDeudaId: true
+    });
+  }
+
+  // Obtener únicamente el saldo pendiente sumado de un cliente por ID
+  static async getSaldoPendienteByCliente(req, res) {
+    return deudasController._handleRequest(res, 'getSaldoPendienteByCliente', req, async () => {
+      const { clienteId } = req.params;
+      if (!clienteId) {
+        return {
+          success: false,
+          message: 'El ID del cliente es requerido',
+          status: 400
+        };
+      }
+      return await deudas.getSaldoPendienteByCliente(clienteId);
     });
   }
 

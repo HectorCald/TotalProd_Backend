@@ -40,7 +40,7 @@ class Personal {
       
       let plan = null;
       try {
-        const User = require('../../models/User');
+        const User = require('../auth/User');
         plan = await User.getPlanByEmpresaId(empresaId);
       } catch (err) {
         console.error('Error al obtener plan en getAll de Personal:', err);
@@ -123,7 +123,7 @@ class Personal {
         .insert([{
           first_name,
           last_name,
-          phone: phone || null,
+          phone: phone && String(phone).trim() ? String(phone).trim() : null,
           email,
           position_id: targetPositionId || null,
           company_id: targetCompanyId,
@@ -176,7 +176,7 @@ class Personal {
       const updateData = {};
       if (first_name) updateData.first_name = first_name;
       if (last_name) updateData.last_name = last_name;
-      if (phone !== undefined) updateData.phone = phone;
+      if (phone !== undefined) updateData.phone = phone && String(phone).trim() ? String(phone).trim() : null;
       if (email) updateData.email = email;
       if (targetPositionId !== undefined) updateData.position_id = targetPositionId;
       if (is_active !== undefined) updateData.is_active = is_active;
@@ -361,7 +361,7 @@ class Personal {
   }
 
   // --- Helpers internos ---
-  static async _executeQuery(query, errorMessage) {
+  static async _executeQuery(query, errorMessage, retry = true) {
     const { data, error } = await query;
     if (error) {
       if (error.code === 'PGRST116') {
@@ -369,6 +369,10 @@ class Personal {
       }
       if (error.code === '23505') {
         throw new Error('El correo electrónico ya existe en esta empresa');
+      }
+      if (retry && typeof error.message === 'string' && error.message.includes('fetch failed')) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        return this._executeQuery(query, errorMessage, false);
       }
       console.error(`Error en _executeQuery (${errorMessage}):`, error);
       throw new Error(errorMessage);
@@ -477,6 +481,7 @@ class Personal {
       cargo_id: personal.position_id || personal.cargo_id,
       branch_id: personal.branch_id || personal.sucursal_id,
       sucursal_id: personal.branch_id || personal.sucursal_id,
+      phone: personal.phone || null,
       email: userEmail,
       codigo: userEmail,
       cargo: cargoName,

@@ -84,9 +84,25 @@ class clientsController {
     });
   }
 
+  static _validateFee(rawFee) {
+    if (rawFee === undefined || rawFee === null || String(rawFee).trim() === '') {
+      return { valid: true, value: 0 };
+    }
+    const str = String(rawFee).trim().replace(',', '.');
+    if (!/^\d+(\.\d{1,2})?$/.test(str)) {
+      return { valid: false, message: 'La tarifa debe ser un porcentaje válido con máximo 2 decimales' };
+    }
+    const num = parseFloat(str);
+    if (isNaN(num) || num < 0 || num > 100) {
+      return { valid: false, message: 'La tarifa debe estar entre 0% y 100%' };
+    }
+    return { valid: true, value: Math.round(num * 100) / 100 };
+  }
+
   // Crear un cliente
   static async create(req, res) {
-    const { name, phone, direccion, description, total_orders, location, description_location, is_active, status, sucu_id, branch_id } = req.body;
+    const { name, phone, direccion, description, total_orders, fee, Fee, location, description_location, is_active, status, sucu_id, branch_id } = req.body;
+    const rawFee = fee !== undefined ? fee : Fee;
     const targetBranchId = branch_id || sucu_id;
     const activeValue = is_active !== undefined ? is_active : status;
 
@@ -97,6 +113,14 @@ class clientsController {
       });
     }
 
+    const feeValidation = clientsController._validateFee(rawFee);
+    if (!feeValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: feeValidation.message
+      });
+    }
+
     return clientsController._handleRequest(res, 'create', req, async () => {
       return await client.create({
         name: name.trim(),
@@ -104,6 +128,7 @@ class clientsController {
         direccion: direccion?.trim() || null,
         description: description?.trim() || null,
         total_orders: total_orders || 0,
+        fee: feeValidation.value,
         location: location || null,
         description_location: description_location?.trim() || null,
         is_active: activeValue !== undefined ? activeValue : true
@@ -129,13 +154,24 @@ class clientsController {
 
   // Actualizar un cliente
   static async update(req, res) {
-    const { name, phone, direccion, description, total_orders, location, description_location, is_active, status } = req.body;
+    const { name, phone, direccion, description, total_orders, fee, Fee, location, description_location, is_active, status } = req.body;
+    const rawFee = fee !== undefined ? fee : Fee;
     const activeValue = is_active !== undefined ? is_active : status;
 
     if (!name || !name.trim()) {
       return res.status(400).json({
         success: false,
         message: 'El nombre es obligatorio'
+      });
+    }
+
+    const feeValidation = rawFee !== undefined
+      ? clientsController._validateFee(rawFee)
+      : { valid: true, value: undefined };
+    if (!feeValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: feeValidation.message
       });
     }
 
@@ -147,6 +183,7 @@ class clientsController {
         direccion: direccion?.trim() || null,
         description: description?.trim() || null,
         total_orders: total_orders || 0,
+        ...(feeValidation.value !== undefined ? { fee: feeValidation.value } : {}),
         location: location || null,
         description_location: description_location?.trim() || null,
         ...(activeValue !== undefined ? { is_active: activeValue } : {})

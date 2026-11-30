@@ -14,6 +14,8 @@ router.delete('/:id/pagos-parciales/:pago_id', deudasController.deletePagoParcia
 
 // Rutas para las deudas
 router.get('/sin-limite', deudasController.getAllSinLimite);
+router.get('/resumen-balance', deudasController.getResumenBalance);
+router.get('/cliente/:clienteId/saldo-pendiente', deudasController.getSaldoPendienteByCliente);
 router.get('/', deudasController.getAll);
 router.get('/:id', deudasController.getById);
 router.post('/', deudasController.create);

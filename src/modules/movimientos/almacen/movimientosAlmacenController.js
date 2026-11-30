@@ -129,6 +129,40 @@ class movimientosAlmacenController {
         }, { validateSucuId: true, passRawResult: true });
     }
 
+    // Obtener cantidad y total de ventas agrupadas por mes del año actual
+    static async getVentasAnuales(req, res) {
+        return movimientosAlmacenController._handleRequest(res, 'getVentasAnuales', req, async () => {
+            const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+            return await movimientosAlmacen.getVentasAnuales(sucu_id);
+        }, { validateSucuId: true, passRawResult: true });
+    }
+
+    // Obtener top 10 clientes con mayor monto de compra
+    static async getTopClientesCompradores(req, res) {
+        return movimientosAlmacenController._handleRequest(res, 'getTopClientesCompradores', req, async () => {
+            const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+            const { estado, fecha_inicio, fecha_fin, inicio, fin } = req.query;
+            const filtroFecha = (fecha_inicio || fecha_fin || inicio || fin)
+                ? { inicio: fecha_inicio || inicio || null, fin: fecha_fin || fin || null }
+                : null;
+
+            return await movimientosAlmacen.getTopClientesCompradores(sucu_id, filtroFecha, estado || 'finalizado');
+        }, { validateSucuId: true, passRawResult: true });
+    }
+
+    // Obtener solo totales para Balance (por método de pago)
+    static async getResumenBalance(req, res) {
+        return movimientosAlmacenController._handleRequest(res, 'getResumenBalance', req, async () => {
+            const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+            const { tipo, estado, fecha_inicio, fecha_fin, inicio, fin } = req.query;
+            const filtroFecha = (fecha_inicio || fecha_fin || inicio || fin)
+                ? { inicio: fecha_inicio || inicio || null, fin: fecha_fin || fin || null }
+                : null;
+
+            return await movimientosAlmacen.getResumenBalance(sucu_id, tipo || 'salida', filtroFecha, estado || 'finalizado');
+        }, { validateSucuId: true, passRawResult: true });
+    }
+
     // Obtener movimiento por ID
     static async getById(req, res) {
         return movimientosAlmacenController._handleRequest(res, 'getById', req, async () => {
@@ -301,16 +335,16 @@ class movimientosAlmacenController {
         }, { validateId: true, checkPermission: 'delete', passRawResult: true });
     }
 
-    // Actualizar detalles de un movimiento (solo método de pago, cliente y concepto)
+    // Actualizar detalles de un movimiento (método de pago, cliente, concepto y ubicación)
     static async update(req, res) {
-        const { metodo_pago, cliente_id, concepto } = req.body;
+        const { metodo_pago, cliente_id, concepto, ubicacion } = req.body;
         if (metodo_pago !== undefined && (!metodo_pago || !String(metodo_pago).trim())) {
             return res.status(400).json({ success: false, message: 'El método de pago es obligatorio' });
         }
 
         return movimientosAlmacenController._handleRequest(res, 'update', req, async () => {
             const { id } = req.params;
-            return await movimientosAlmacen.update(id, { metodo_pago, cliente_id, concepto });
+            return await movimientosAlmacen.update(id, { metodo_pago, cliente_id, concepto, ubicacion });
         }, { validateId: true, checkPermission: 'update' });
     }
 

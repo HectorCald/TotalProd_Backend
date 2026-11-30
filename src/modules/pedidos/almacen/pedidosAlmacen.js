@@ -1,5 +1,5 @@
 const { supabase } = require('../../../config/supabase');
-const { aplicarFiltroFecha } = require('../../../utils/fechaRangeHelper');
+const { aplicarFiltroFecha, calcularResumenAnualPorMes } = require('../../../utils/fechaRangeHelper');
 
 class pedidosAlmacen {
 
@@ -930,6 +930,36 @@ class pedidosAlmacen {
 
     } catch (error) {
       console.error('Error en pedidosAlmacen.getSolicitantesUnicos:', error);
+      return {
+        success: false,
+        message: error.message
+      };
+    }
+  }
+
+  // Obtener cantidad y suma total de pedidos por mes del año actual
+  static async getPedidosAnuales(sucuId) {
+    try {
+      if (!sucuId) {
+        throw new Error('ID de la sucursal es requerido');
+      }
+
+      const data = await calcularResumenAnualPorMes({
+        buildQuery: () => supabase
+          .from('pedidos_almacen')
+          .select('fecha, total')
+          .or(`sucursal_id.eq.${sucuId},sucursal_destino_id.eq.${sucuId}`)
+          .neq('estado', 'Cancelado'),
+        campoFecha: 'fecha',
+        campoValor: 'total'
+      });
+
+      return {
+        success: true,
+        data
+      };
+    } catch (error) {
+      console.error('Error en pedidosAlmacen.getPedidosAnuales:', error);
       return {
         success: false,
         message: error.message

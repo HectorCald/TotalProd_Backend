@@ -95,7 +95,7 @@ class gastosController {
     }
   }
 
-    // Obtener todos los gastos sin límite
+  // Obtener todos los gastos sin límite
   static async getAllSinLimite(req, res) {
     return gastosController._handleRequest(res, 'getAllSinLimite', req, async () => {
       const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
@@ -104,6 +104,30 @@ class gastosController {
         ? { inicio: fecha_inicio || inicio || null, fin: fecha_fin || fin || null }
         : parseFiltroFecha(req.query);
       return await gastos.getAllSinLimite(sucu_id, filtroFecha, search, metodo_pago, proveedor_id, ordenamiento);
+    }, {
+      validateSucuId: true
+    });
+  }
+
+  // Obtener cantidad y suma total de gastos por mes del año actual
+  static async getGastosAnuales(req, res) {
+    return gastosController._handleRequest(res, 'getGastosAnuales', req, async () => {
+      const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+      return await gastos.getGastosAnuales(sucu_id);
+    }, {
+      validateSucuId: true
+    });
+  }
+
+  // Obtener solo totales de gastos por método de pago para Balance
+  static async getResumenBalance(req, res) {
+    return gastosController._handleRequest(res, 'getResumenBalance', req, async () => {
+      const sucu_id = req.headers['x-sucu-id'] || req.query.sucu_id;
+      const { fecha_inicio, fecha_fin, inicio, fin } = req.query;
+      const filtroFecha = (fecha_inicio || fecha_fin || inicio || fin)
+        ? { inicio: fecha_inicio || inicio || null, fin: fecha_fin || fin || null }
+        : parseFiltroFecha(req.query);
+      return await gastos.getResumenBalance(sucu_id, filtroFecha);
     }, {
       validateSucuId: true
     });
@@ -127,6 +151,37 @@ class gastosController {
       );
     }, {
       validateSucuId: true
+    });
+  }
+
+  // Obtener únicamente el total sumado de compras de un proveedor por ID
+  static async getTotalByProveedor(req, res) {
+    return gastosController._handleRequest(res, 'getTotalByProveedor', req, async () => {
+      const { proveedorId } = req.params;
+      if (!proveedorId) {
+        return {
+          success: false,
+          message: 'El ID del proveedor es requerido',
+          status: 400
+        };
+      }
+      return await gastos.getTotalByProveedor(proveedorId);
+    });
+  }
+
+  // Obtener las últimas compras de producto vinculadas a entradas de movimientos_acopio de un proveedor
+  static async getUltimasComprasAcopioByProveedor(req, res) {
+    return gastosController._handleRequest(res, 'getUltimasComprasAcopioByProveedor', req, async () => {
+      const { proveedorId } = req.params;
+      const { limit = 5 } = req.query;
+      if (!proveedorId) {
+        return {
+          success: false,
+          message: 'El ID del proveedor es requerido',
+          status: 400
+        };
+      }
+      return await gastos.getUltimasComprasAcopioByProveedor(proveedorId, limit);
     });
   }
 

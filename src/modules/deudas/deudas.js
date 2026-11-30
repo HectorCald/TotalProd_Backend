@@ -1,5 +1,5 @@
 const { supabase } = require('../../config/supabase');
-const { aplicarFiltroFecha, normalizarFechaEntrada, extraerFechaBase, obtenerFechaBolivia } = require('../../utils/fechaRangeHelper');
+const { aplicarFiltroFecha, normalizarFechaEntrada, extraerFechaBase, obtenerFechaBolivia, sumarPorMetodoEnRango } = require('../../utils/fechaRangeHelper');
 
 class deudas {
     // Crear una nueva deuda
@@ -226,6 +226,34 @@ class deudas {
             return { success: true, data: processedData };
         } catch (error) {
             console.error('Error en deudas.getAllSinLimite:', error);
+            return { success: false, message: 'Error interno del servidor', error };
+        }
+    }
+
+    // Obtener solo el saldo pendiente total de deudas en un rango de fechas (para Balance)
+    static async getResumenBalance(sucuId, filtroFecha = null) {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'No hay sucursal seleccionada' };
+            }
+
+            const { total } = await sumarPorMetodoEnRango({
+                buildQuery: () => supabase
+                    .from('deudas')
+                    .select('saldo_pendiente')
+                    .eq('sucu_id', sucuId),
+                campoFecha: 'fecha_deuda',
+                campoValor: 'saldo_pendiente',
+                filtroFecha,
+                tipoColumna: 'date'
+            });
+
+            return {
+                success: true,
+                data: { saldoTotal: total }
+            };
+        } catch (error) {
+            console.error('Error en deudas.getResumenBalance:', error);
             return { success: false, message: 'Error interno del servidor', error };
         }
     }
@@ -907,6 +935,58 @@ class deudas {
         } catch (error) {
             console.error('Error en deletePagoParcial:', error);
             return { success: false, message: error.message || 'Error al eliminar el pago parcial' };
+        }
+    }
+
+    // Obtener únicamente el saldo pendiente sumado de un cliente específico por su ID
+    static async getSaldoPendienteByCliente(clienteId) {
+        try {
+            if (!clienteId) {
+                return {
+                    success: false,
+                    message: 'El ID del cliente es requerido'
+                };
+            }
+
+            const { data, error } = await supabase
+                .from('deudas')
+                .select('saldo_pendiente')
+                .eq('cliente_id', clienteId)
+                .neq('estado', 'pagada');
+
+            if (error) {
+                console.error('Error al obtener saldo pendiente del cliente:', error);
+                return {
+                    success: false,
+                    message: 'Error al obtener el saldo pendiente del cliente',
+                    error
+                };
+            }
+
+            const saldoTotal = (data || []).reduce((sum, deuda) => {
+                let saldo = deuda.saldo_pendiente;
+                if (typeof saldo === 'string') {
+                    saldo = parseFloat(saldo.replace(',', '.')) || 0;
+                } else {
+                    saldo = parseFloat(saldo) || 0;
+                }
+                return sum + saldo;
+            }, 0);
+
+            return {
+                success: true,
+                data: {
+                    cliente_id: clienteId,
+                    saldo_pendiente: parseFloat(saldoTotal.toFixed(2))
+                }
+            };
+        } catch (error) {
+            console.error('Error en deudas.getSaldoPendienteByCliente:', error);
+            return {
+                success: false,
+                message: 'Error interno del servidor',
+                error
+            };
         }
     }
 }

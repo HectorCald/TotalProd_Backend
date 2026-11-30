@@ -18,6 +18,15 @@ router.get('/sin-limite-ruta', (req, res) => movimientosAlmacenController.getAll
 // Obtener top 10 productos más vendidos (para balance)
 router.get('/top-productos-vendidos', (req, res) => movimientosAlmacenController.getTopProductosVendidos(req, res));
 
+// Obtener top 10 clientes compradores por monto (para balance)
+router.get('/top-clientes-compradores', (req, res) => movimientosAlmacenController.getTopClientesCompradores(req, res));
+
+// Obtener ventas totales por mes del año actual (para gráfico y tarjeta de inicio)
+router.get('/ventas-anuales', (req, res) => movimientosAlmacenController.getVentasAnuales(req, res));
+
+// Obtener solo totales de ventas por método de pago (para Balance)
+router.get('/resumen-balance', (req, res) => movimientosAlmacenController.getResumenBalance(req, res));
+
 // 3. Obtener un movimiento específico por ID
 router.get('/:id', (req, res) => movimientosAlmacenController.getById(req, res));
 

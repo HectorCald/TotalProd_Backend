@@ -1,5 +1,5 @@
 const { supabase } = require('../../config/supabase');
-const { aplicarFiltroFecha, normalizarFechaEntrada } = require('../../utils/fechaRangeHelper');
+const { aplicarFiltroFecha, normalizarFechaEntrada, calcularResumenAnualPorMes, sumarPorMetodoEnRango } = require('../../utils/fechaRangeHelper');
 const { normalizeSearchTokens } = require('../../utils/searchHelper');
 
 class gastos {
@@ -550,6 +550,184 @@ class gastos {
         } catch (error) {
             console.error('Error en isAssociatedWithMovement:', error);
             return false;
+        }
+    }
+
+    // Obtener únicamente la cantidad de gastos/compras registrados de un proveedor específico por su ID
+    static async getTotalByProveedor(proveedorId) {
+        try {
+            if (!proveedorId) {
+                return {
+                    success: false,
+                    message: 'El ID del proveedor es requerido'
+                };
+            }
+
+            const { count, error } = await supabase
+                .from('gastos')
+                .select('id', { count: 'exact', head: true })
+                .eq('proveedor_id', proveedorId);
+
+            if (error) {
+                console.error('Error al obtener cantidad de compras del proveedor:', error);
+                return {
+                    success: false,
+                    message: 'Error al obtener las compras del proveedor',
+                    error
+                };
+            }
+
+            return {
+                success: true,
+                data: {
+                    proveedor_id: proveedorId,
+                    total_compras: count || 0
+                }
+            };
+        } catch (error) {
+            console.error('Error en gastos.getTotalByProveedor:', error);
+            return {
+                success: false,
+                message: 'Error interno del servidor',
+                error
+            };
+        }
+    }
+
+    // Obtener las últimas compras de producto vinculadas a entradas de movimientos_acopio (vía pedidos_acopio)
+    static async getUltimasComprasAcopioByProveedor(proveedorId, limit = 5) {
+        try {
+            if (!proveedorId) {
+                return {
+                    success: false,
+                    message: 'El ID del proveedor es requerido'
+                };
+            }
+
+            const parsedLimit = Math.max(1, Math.min(10, parseInt(limit, 10) || 5));
+
+            const { data, error } = await supabase
+                .from('pedidos_acopio')
+                .select(`
+                    id,
+                    fecha,
+                    fecha_entregado,
+                    cantidad_entregada,
+                    movimiento_entrada_id,
+                    gasto:gasto_id!inner (
+                        id,
+                        concepto,
+                        valor,
+                        fecha_gasto,
+                        proveedor_id
+                    )
+                `)
+                .eq('gasto.proveedor_id', proveedorId)
+                .not('movimiento_entrada_id', 'is', null)
+                .not('gasto_id', 'is', null)
+                .gte('cantidad_entregada', 1)
+                .order('fecha_entregado', { ascending: false, nullsFirst: false })
+                .order('fecha', { ascending: false })
+                .limit(parsedLimit);
+
+            if (error) {
+                console.error('Error al obtener últimas compras acopio del proveedor:', error);
+                return {
+                    success: false,
+                    message: 'Error al obtener las últimas compras del proveedor',
+                    error
+                };
+            }
+
+            const compras = (data || []).map((row) => {
+                const gastoRow = Array.isArray(row.gasto) ? row.gasto[0] : row.gasto;
+                const rawValor = gastoRow?.valor;
+                const valorTotal = typeof rawValor === 'string'
+                    ? (parseFloat(rawValor.replace(',', '.')) || 0)
+                    : (parseFloat(rawValor) || 0);
+
+                const rawCantidad = row.cantidad_entregada;
+                const cantidadKg = typeof rawCantidad === 'string'
+                    ? (parseFloat(rawCantidad.replace(',', '.')) || 0)
+                    : (parseFloat(rawCantidad) || 0);
+
+                const costoPorKilo = cantidadKg > 0
+                    ? parseFloat((valorTotal / cantidadKg).toFixed(2))
+                    : 0;
+
+                return {
+                    id: gastoRow?.id || row.id,
+                    pedido_id: row.id,
+                    movimiento_entrada_id: row.movimiento_entrada_id,
+                    concepto: gastoRow?.concepto || 'Compra de producto',
+                    fecha: gastoRow?.fecha_gasto || row.fecha_entregado || row.fecha || null,
+                    valor_total: parseFloat(valorTotal.toFixed(2)),
+                    cantidad_entregada: cantidadKg,
+                    costo_por_kilo: costoPorKilo
+                };
+            });
+
+            return {
+                success: true,
+                data: compras
+            };
+        } catch (error) {
+            console.error('Error en gastos.getUltimasComprasAcopioByProveedor:', error);
+            return {
+                success: false,
+                message: 'Error interno del servidor',
+                error
+            };
+        }
+    }
+
+    // Obtener cantidad y suma total de gastos por mes del año actual
+    static async getGastosAnuales(sucuId) {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'No hay sucursal seleccionada' };
+            }
+
+            const data = await calcularResumenAnualPorMes({
+                buildQuery: () => supabase
+                    .from('gastos')
+                    .select('fecha_gasto, valor')
+                    .eq('sucu_id', sucuId),
+                campoFecha: 'fecha_gasto',
+                campoValor: 'valor',
+                tipoColumna: 'date'
+            });
+
+            return { success: true, data };
+        } catch (error) {
+            console.error('Error en gastos.getGastosAnuales:', error);
+            return { success: false, message: 'Error interno del servidor', error };
+        }
+    }
+
+    // Obtener solo totales (general y por método de pago) para Balance
+    static async getResumenBalance(sucuId, filtroFecha = null) {
+        try {
+            if (!sucuId) {
+                return { success: false, message: 'No hay sucursal seleccionada' };
+            }
+
+            const data = await sumarPorMetodoEnRango({
+                buildQuery: () => supabase
+                    .from('gastos')
+                    .select('metodo_pago, valor')
+                    .eq('sucu_id', sucuId),
+                campoFecha: 'fecha_gasto',
+                campoMetodo: 'metodo_pago',
+                campoValor: 'valor',
+                filtroFecha,
+                tipoColumna: 'date'
+            });
+
+            return { success: true, data };
+        } catch (error) {
+            console.error('Error en gastos.getResumenBalance:', error);
+            return { success: false, message: 'Error interno del servidor', error };
         }
     }
 }

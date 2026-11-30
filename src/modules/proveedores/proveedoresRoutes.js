@@ -9,6 +9,7 @@ router.use(requireAuth);
 
 // Rutas para los proveedores
 router.get('/', proveedoresController.getAll);
+router.get('/:id/productos-cantidad', proveedoresController.getCantidadProductosByProveedor);
 router.get('/:id', proveedoresController.getById);
 router.post('/', proveedoresController.create);
 router.put('/:id', proveedoresController.update);

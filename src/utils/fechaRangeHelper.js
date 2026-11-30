@@ -108,6 +108,124 @@ function normalizarFechaEntrada(fecha, defaultNow = true) {
     return null;
 }
 
+/**
+ * Agrupa cantidad y suma total por mes del año actual (zona horaria Bolivia)
+ * paginando de 1000 en 1000 para evitar truncamiento de Supabase.
+ */
+async function calcularResumenAnualPorMes({ buildQuery, campoFecha, campoValor, tipoColumna = 'timestamptz', onRow = null }) {
+    const hoyBolivia = obtenerFechaBolivia(new Date());
+    const anioActual = hoyBolivia.slice(0, 4);
+    const filtroAnioActual = {
+        inicio: `${anioActual}-01-01`,
+        fin: `${anioActual}-12-31`
+    };
+
+    const cantidadesPorMes = new Array(12).fill(0);
+    const totalesPorMes = new Array(12).fill(0);
+    const pageSize = 1000;
+    let offset = 0;
+
+    while (true) {
+        let query = buildQuery();
+        query = aplicarFiltroFecha(query, campoFecha, filtroAnioActual, tipoColumna);
+        query = query.order('id', { ascending: true }).range(offset, offset + pageSize - 1);
+
+        const { data: rows, error } = await query;
+        if (error) {
+            throw error;
+        }
+
+        if (!rows || rows.length === 0) break;
+
+        for (const row of rows) {
+            const fechaBase = extraerFechaBase(row[campoFecha]);
+            if (!fechaBase || fechaBase.slice(0, 4) !== anioActual) continue;
+
+            const mesIdx = parseInt(fechaBase.slice(5, 7), 10) - 1;
+            if (mesIdx < 0 || mesIdx > 11) continue;
+
+            let val = row[campoValor];
+            if (typeof val === 'string') {
+                val = parseFloat(val.replace(',', '.')) || 0;
+            } else {
+                val = parseFloat(val) || 0;
+            }
+
+            cantidadesPorMes[mesIdx] += 1;
+            totalesPorMes[mesIdx] += val;
+            if (onRow) onRow(row, fechaBase);
+        }
+
+        if (rows.length < pageSize) break;
+        offset += pageSize;
+    }
+
+    const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    return meses.map((mes, idx) => ({
+        fecha: mes,
+        cantidad: cantidadesPorMes[idx],
+        total: Math.round(totalesPorMes[idx] * 100) / 100
+    }));
+}
+
+/**
+ * Suma totales (y opcionalmente desglose por método de pago) en un rango de fechas
+ * paginando de 1000 en 1000 para devolver solo agregados al frontend.
+ */
+async function sumarPorMetodoEnRango({ buildQuery, campoFecha, campoMetodo = null, campoValor, filtroFecha = null, tipoColumna = 'timestamptz' }) {
+    const porMetodo = { qr: 0, transferencia: 0, efectivo: 0, credito: 0, otros: 0 };
+    let total = 0;
+    const pageSize = 1000;
+    let offset = 0;
+
+    while (true) {
+        let query = buildQuery();
+        query = aplicarFiltroFecha(query, campoFecha, filtroFecha, tipoColumna);
+        query = query.order('id', { ascending: true }).range(offset, offset + pageSize - 1);
+
+        const { data: rows, error } = await query;
+        if (error) {
+            throw error;
+        }
+
+        if (!rows || rows.length === 0) break;
+
+        for (const row of rows) {
+            let val = row[campoValor];
+            if (typeof val === 'string') {
+                val = parseFloat(val.replace(',', '.')) || 0;
+            } else {
+                val = parseFloat(val) || 0;
+            }
+
+            total += val;
+
+            if (campoMetodo) {
+                const raw = (row[campoMetodo] || '').toLowerCase().trim();
+                const metodo = ['qr', 'transferencia', 'efectivo', 'credito'].includes(raw) ? raw : 'otros';
+                porMetodo[metodo] += val;
+            }
+        }
+
+        if (rows.length < pageSize) break;
+        offset += pageSize;
+    }
+
+    const round2 = (n) => Math.round(n * 100) / 100;
+    return {
+        total: round2(total),
+        ...(campoMetodo ? {
+            porMetodo: {
+                qr: round2(porMetodo.qr),
+                transferencia: round2(porMetodo.transferencia),
+                efectivo: round2(porMetodo.efectivo),
+                credito: round2(porMetodo.credito),
+                otros: round2(porMetodo.otros)
+            }
+        } : {})
+    };
+}
+
 module.exports = {
     BOLIVIA_OFFSET,
     BOLIVIA_TIMEZONE,
@@ -115,5 +233,7 @@ module.exports = {
     extraerFechaBase,
     parseFiltroFecha,
     aplicarFiltroFecha,
-    normalizarFechaEntrada
+    normalizarFechaEntrada,
+    calcularResumenAnualPorMes,
+    sumarPorMetodoEnRango
 };
