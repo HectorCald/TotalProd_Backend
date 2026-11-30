@@ -129,18 +129,21 @@ class movimientosAcopio {
           ),
           proveedor:proveedor_id (
             id,
-            name,
-            total_orders
+            name
           )
         `)
         .single();
 
-      if (error) {
-        console.error('Error de Supabase al crear movimiento:', error);
-        throw new Error('No se pudo crear el movimiento');
-      }
+      if (error || !movimiento) {
+        // Revertir la cantidad del producto si falló el registro del movimiento
+        await supabase
+          .from('products_acopio')
+          .update({ quantity: cantidadActual })
+          .eq('id', movimientoData.product_id);
 
-      if (!movimiento) {
+        if (error) {
+          console.error('Error de Supabase al crear movimiento:', error);
+        }
         throw new Error('No se pudo crear el movimiento');
       }
 
@@ -175,8 +178,7 @@ class movimientosAcopio {
           ),
           proveedor:proveedor_id (
             id,
-            name,
-            total_orders
+            name
           ),
           cliente:cliente_id (
             id,
@@ -229,7 +231,7 @@ class movimientosAcopio {
 
       if (data.personal_id) {
         const { data: personalData } = await supabase
-          .from('personal')
+          .from('staff')
           .select('id, first_name, last_name')
           .eq('id', data.personal_id)
           .single();
@@ -381,7 +383,7 @@ class movimientosAcopio {
       const personalMap = new Map();
       if (personalIds.length > 0) {
         const { data: personalData } = await supabase
-          .from('personal')
+          .from('staff')
           .select('id, first_name, last_name')
           .in('id', personalIds);
         (personalData || []).forEach(p => {

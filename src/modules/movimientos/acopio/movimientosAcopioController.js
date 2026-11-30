@@ -183,6 +183,9 @@ class movimientosAcopioController {
         type,
         observations,
         cliente_id,
+        proveedor_id: proveedor_id || null,
+        costo: (registrar_gasto && type === 'entrada') ? costo : null,
+        metodo_pago: (registrar_gasto && type === 'entrada') ? metodo_pago : null,
         quantity,
         restar_ingredientes: restar_ingredientes || restar_materia_prima || false,
         sucu_id
@@ -243,14 +246,19 @@ class movimientosAcopioController {
       // Registrar gasto si aplica
       if (registrar_gasto && type === 'entrada') {
         try {
-          const d = new Date();
-          const getDateStr = () => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+          const tz = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/La_Paz',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+          }).formatToParts(new Date());
+          const fechaBolivia = `${tz.find(p => p.type === 'year').value}-${tz.find(p => p.type === 'month').value}-${tz.find(p => p.type === 'day').value}`;
 
           const gastoData = {
-            fecha_gasto: getDateStr(),
+            fecha_gasto: fechaBolivia,
             valor: parseFloat(costo) || 0,
             concepto: observations?.trim() || 'Pago de Entrada de Materia Prima',
-            metodo_pago: metodo_pago || 'efectivo',
+            metodo_pago: (metodo_pago || 'efectivo').toLowerCase(),
             proveedor_id: proveedor_id || null,
             movimiento_acopio_entrada_id: newMovimiento.id,
             sucu_id: sucu_id,
@@ -259,7 +267,10 @@ class movimientosAcopioController {
           };
 
           const gastosModel = require('../../pagos/gastos');
-          await gastosModel.create(gastoData, finalUserId, req.user?.empresa_id, finalPersonalId, sucu_id);
+          const gastoResult = await gastosModel.create(gastoData);
+          if (!gastoResult?.success) {
+            console.error('Error al registrar gasto asociado al movimiento de acopio:', gastoResult?.message);
+          }
         } catch (gastoError) {
           console.error('Error al registrar gasto asociado al movimiento de acopio:', gastoError);
           // Opcionalmente se podría revertir, pero mantenemos el comportamiento anterior (warning)

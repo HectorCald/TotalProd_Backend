@@ -376,7 +376,7 @@ class pedidosAcopio {
       // Si tiene personal_id, obtener el personal
       if (pedido.personal_id) {
         const { data: personalData, error: personalError } = await supabase
-          .from('personal')
+          .from('staff')
           .select('id, first_name, last_name')
           .eq('id', pedido.personal_id)
           .single();
@@ -652,7 +652,7 @@ class pedidosAcopio {
       // Obtener personal
       if (personalIds.size > 0) {
         const { data: personalData } = await supabase
-          .from('personal')
+          .from('staff')
           .select('id, first_name, last_name')
           .in('id', Array.from(personalIds));
 

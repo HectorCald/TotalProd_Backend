@@ -3,7 +3,6 @@ CREATE TABLE suppliers (
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(20),
     calification NUMERIC DEFAULT 1,
-    quantity_products NUMERIC
     description TEXT,
     branch_id UUID REFERENCES branches(id),
     created_at TIMESTAMPTZ DEFAULT NOW(),
