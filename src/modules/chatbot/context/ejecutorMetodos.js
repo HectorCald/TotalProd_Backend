@@ -14,9 +14,6 @@ const cotizaciones = require('../../cotizaciones/cotizaciones');
 const gastos = require('../../pagos/gastos');
 const deudas = require('../../deudas/deudas');
 const sucursales = require('../../sucursales/sucursales');
-const registrosProduccionDamabrava = require('../../custom/damabrava/produccion/registrosProduccionDamabrava');
-const reglasProduccionDamabrava = require('../../custom/damabrava/reglas/reglasProduccionDamabrava');
-const pagosDamabrava = require('../../custom/damabrava/pagos/pagosDamabrava');
 
 const LIMITE_POR_PAGINA = 30;
 const MAX_PAGINAS = 20;
@@ -24,12 +21,182 @@ const LIMITE_DETALLE = 10;
 const LIMITE_FILAS_IA = 40;
 const DIAS_VENTANA_DEFECTO = 30;
 
+const STOPWORDS_BUSQUEDA = new Set([
+  'de', 'del', 'la', 'el', 'los', 'las', 'en', 'con', 'sin', 'por', 'para',
+  'distintas', 'distintos', 'diferentes', 'presentacion', 'presentaciones',
+  'stock', 'precio', 'precios', 'producto', 'productos', 'cliente', 'clientes',
+  'proveedor', 'proveedores', 'empleado', 'empleados', 'todo', 'todos', 'todas'
+]);
+
 const normalizarTexto = (valor = '') => {
   return String(valor || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+};
+
+const aComodinVocalesSQL = (texto = '') => {
+  return normalizarTexto(texto)
+    .replace(/[aeiou]/g, '_')
+    .replace(/[\s\-*]+/g, '%');
+};
+
+const singularizarPalabra = (palabra = '') => {
+  const p = normalizarTexto(palabra);
+  if (p.length > 4 && p.endsWith('es')) return p.slice(0, -2);
+  if (p.length > 3 && p.endsWith('s')) return p.slice(0, -1);
+  return p;
+};
+
+const extraerTokensRelevantes = (texto = '') => {
+  return normalizarTexto(texto)
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9]/g, ''))
+    .filter((t) => t.length >= 2 && !STOPWORDS_BUSQUEDA.has(t));
+};
+
+const distanciaLevenshtein = (a = '', b = '') => {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const costo = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + costo);
+    }
+  }
+  return dp[m][n];
+};
+
+const evaluarSimilitud = (candidatoTexto, consulta) => {
+  const candNorm = normalizarTexto(candidatoTexto);
+  const consNorm = normalizarTexto(consulta);
+  if (!candNorm || !consNorm) return { tipo: 'ninguna', score: 0 };
+
+  if (candNorm === consNorm) return { tipo: 'exacta', score: 100 };
+  if (candNorm.includes(consNorm) || consNorm.includes(candNorm)) return { tipo: 'exacta', score: 92 };
+
+  const tokensCons = extraerTokensRelevantes(consNorm);
+  const tokensCand = candNorm.split(/\s+/).filter(Boolean);
+  if (tokensCons.length === 0) return { tipo: 'ninguna', score: 0 };
+
+  let tokensCoincidentes = 0;
+  for (const tc of tokensCons) {
+    const tcSing = singularizarPalabra(tc);
+    const matchDirecto = tokensCand.some((cand) => {
+      const candSing = singularizarPalabra(cand);
+      if (cand.includes(tc) || candSing.includes(tcSing) || tcSing.includes(candSing)) return true;
+      const dist = distanciaLevenshtein(candSing, tcSing);
+      return tcSing.length >= 4 && dist <= 1;
+    });
+    if (matchDirecto) tokensCoincidentes += 1;
+  }
+
+  if (tokensCoincidentes === tokensCons.length) {
+    return { tipo: 'exacta', score: 85 };
+  }
+
+  const distTotal = distanciaLevenshtein(candNorm, consNorm);
+  if (consNorm.length >= 5 && distTotal <= 2) {
+    return { tipo: 'exacta', score: 80 - distTotal };
+  }
+
+  if (tokensCoincidentes > 0) {
+    return { tipo: 'sugerencia', score: 40 + tokensCoincidentes * 15 };
+  }
+
+  return { tipo: 'ninguna', score: 0 };
+};
+
+const filtrarConSugerencias = (lista, consulta, obtenerTextoPrincipal, obtenerCamposExtra = () => []) => {
+  if (!consulta || !String(consulta).trim()) {
+    return { exactos: lista, sugerencias: [] };
+  }
+
+  const evaluados = lista.map((item) => {
+    const principal = obtenerTextoPrincipal(item);
+    const simPrincipal = evaluarSimilitud(principal, consulta);
+    let mejor = simPrincipal;
+
+    if (simPrincipal.tipo !== 'exacta') {
+      const extras = obtenerCamposExtra(item);
+      for (const ex of extras) {
+        const simEx = evaluarSimilitud(ex, consulta);
+        if (simEx.score > mejor.score) mejor = simEx;
+      }
+    }
+    return { item, ...mejor };
+  });
+
+  const exactos = evaluados
+    .filter((e) => e.tipo === 'exacta')
+    .sort((a, b) => b.score - a.score)
+    .map((e) => e.item);
+
+  const sugerencias = exactos.length === 0
+    ? evaluados
+        .filter((e) => e.tipo === 'sugerencia')
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8)
+        .map((e) => obtenerTextoPrincipal(e.item))
+        .filter(Boolean)
+    : [];
+
+  return { exactos, sugerencias };
+};
+
+const construirOrTokensSQL = (tokens, campo = 'name') => {
+  const filtros = [];
+  for (const token of tokens) {
+    const base = singularizarPalabra(token);
+    if (base.length < 2) continue;
+    filtros.push(`${campo}.ilike.%${aComodinVocalesSQL(base)}%`);
+    if (base !== token) {
+      filtros.push(`${campo}.ilike.%${aComodinVocalesSQL(token)}%`);
+    }
+  }
+  return Array.from(new Set(filtros));
+};
+
+const buscarEntidadConSugerenciasSQL = async ({ tabla, branchCol, branchId, nombre, onProgress, etiqueta }) => {
+  if (!nombre || !branchId) return { idsExactos: null, sugerencias: [] };
+  onProgress?.(`Buscando ${etiqueta} "${nombre}"...`);
+
+  const tokens = extraerTokensRelevantes(nombre);
+  const orConds = construirOrTokensSQL(tokens.length > 0 ? tokens : [nombre], 'name');
+
+  let query = supabase
+    .from(tabla)
+    .select('id, name')
+    .eq(branchCol, branchId);
+
+  if (orConds.length > 0) {
+    query = query.or(orConds.join(','));
+  } else {
+    query = query.ilike('name', `%${aComodinVocalesSQL(nombre)}%`);
+  }
+
+  const { data, error } = await query.limit(30);
+  if (error) throw new Error(`Error al buscar ${etiqueta}`);
+
+  const candidatos = data || [];
+  const { exactos, sugerencias } = filtrarConSugerencias(candidatos, nombre, (c) => c.name);
+  return {
+    idsExactos: exactos.map((c) => c.id),
+    sugerencias
+  };
+};
+
+const limpiarTerminoBusquedaProducto = (search) => {
+  if (!search || typeof search !== 'string') return null;
+  const tokens = extraerTokensRelevantes(search);
+  if (tokens.length === 0) return search.trim();
+  return singularizarPalabra(tokens[0]);
 };
 
 const resolverEmpresaId = async (empresaId, branchId) => {
@@ -120,32 +287,6 @@ const paginarDe30En30 = async (obtenerPagina, onProgress, etiqueta) => {
   };
 };
 
-const buscarClienteIdsPorNombre = async (branchId, nombre, onProgress) => {
-  if (!nombre || !branchId) return null;
-  onProgress?.(`Buscando cliente "${nombre}" en filtros...`);
-  const { data, error } = await supabase
-    .from('clients')
-    .select('id, name')
-    .eq('branch_id', branchId)
-    .ilike('name', `%${nombre}%`)
-    .limit(10);
-  if (error) throw new Error('Error al buscar cliente en filtro');
-  return (data || []).map((c) => c.id);
-};
-
-const buscarProveedorIdsPorNombre = async (branchId, nombre, onProgress) => {
-  if (!nombre || !branchId) return null;
-  onProgress?.(`Buscando proveedor "${nombre}" en filtros...`);
-  const { data, error } = await supabase
-    .from('suppliers')
-    .select('id, name')
-    .eq('branch_id', branchId)
-    .ilike('name', `%${nombre}%`)
-    .limit(10);
-  if (error) throw new Error('Error al buscar proveedor en filtro');
-  return (data || []).map((p) => p.id);
-};
-
 const buscarCategoriaIdPorNombre = async (tabla, empresaId, nombre, onProgress) => {
   if (!nombre || !empresaId) return null;
   onProgress?.(`Buscando categoría "${nombre}"...`);
@@ -153,7 +294,7 @@ const buscarCategoriaIdPorNombre = async (tabla, empresaId, nombre, onProgress) 
     .from(tabla)
     .select('id, name')
     .eq('empresa_id', empresaId)
-    .ilike('name', `%${nombre}%`)
+    .ilike('name', `%${aComodinVocalesSQL(nombre)}%`)
     .limit(1);
   if (error) return null;
   return data?.[0]?.id || null;
@@ -200,12 +341,17 @@ const obtenerNombreResponsable = (item) => {
   return null;
 };
 
-const coincideBusqueda = (textoCampos, search) => {
-  const searchNorm = normalizarTexto(search);
-  if (!searchNorm) return true;
-  const tokens = searchNorm.split(/\s+/).filter(Boolean);
-  const completo = normalizarTexto(textoCampos.filter(Boolean).join(' '));
-  return tokens.every((t) => completo.includes(t));
+const adjuntarMetaAccion = (resultado, tipoEntidad, itemsRaw = []) => {
+  if (!resultado || typeof resultado !== 'object' || !Array.isArray(itemsRaw) || itemsRaw.length === 0) {
+    return resultado;
+  }
+  // Propiedad no enumerable: invisible para JSON.stringify (no altera el prompt de la IA ni expone IDs)
+  Object.defineProperty(resultado, '_rawMeta', {
+    value: { tipoEntidad, items: itemsRaw },
+    enumerable: false,
+    configurable: true
+  });
+  return resultado;
 };
 
 const METODOS_GET = {
@@ -215,20 +361,25 @@ const METODOS_GET = {
 
     const isActive = filtros.is_active !== undefined ? filtros.is_active : null;
     const raw = await clients.getAll(branchId, isActive);
-    let lista = (raw || []).filter((c) =>
-      coincideBusqueda([c.name, c.phone, c.description, c.description_location], filtros.search)
+    const { exactos, sugerencias } = filtrarConSugerencias(
+      raw || [],
+      filtros.search,
+      (c) => c.name,
+      (c) => [c.phone, c.description, c.description_location]
     );
 
-    lista.sort((a, b) => {
+    const lista = [...exactos].sort((a, b) => {
       const cmp = String(a.name || '').localeCompare(String(b.name || ''), 'es');
       return filtros.sort_order === 'desc' ? -cmp : cmp;
     });
 
-    return {
+    const itemsRecortados = lista.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: lista.length,
-      mostrados: Math.min(lista.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: lista.slice(0, LIMITE_FILAS_IA).map((c) => ({
+      registros: itemsRecortados.map((c) => ({
         name: c.name,
         phone: c.phone || null,
         description: c.description || null,
@@ -239,7 +390,7 @@ const METODOS_GET = {
         is_active: c.is_active !== false,
         created_at: c.created_at || null
       }))
-    };
+    }, 'cliente', itemsRecortados);
   },
 
   'proveedores.getAll': async ({ branchId, filtros = {}, onProgress }) => {
@@ -247,22 +398,29 @@ const METODOS_GET = {
     onProgress?.('Consultando proveedores con filtros...');
 
     const raw = await proveedores.getAll(branchId);
-    const lista = (raw || [])
-      .filter((p) => coincideBusqueda([p.name, p.phone, p.description], filtros.search))
-      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
+    const { exactos, sugerencias } = filtrarConSugerencias(
+      raw || [],
+      filtros.search,
+      (p) => p.name,
+      (p) => [p.phone, p.description]
+    );
 
-    return {
+    const lista = [...exactos].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
+
+    const itemsRecortados = lista.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: lista.length,
-      mostrados: Math.min(lista.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: lista.slice(0, LIMITE_FILAS_IA).map((p) => ({
+      registros: itemsRecortados.map((p) => ({
         name: p.name,
         phone: p.phone || null,
         description: p.description || null,
         calification: p.calification ?? null,
         created_at: p.created_at || null
       }))
-    };
+    }, 'proveedor', itemsRecortados);
   },
 
   'gastos.getUltimasComprasAcopioByProveedor': async ({ branchId, filtros = {}, onProgress }) => {
@@ -272,12 +430,25 @@ const METODOS_GET = {
       throw new Error('Indica el nombre del proveedor para consultar sus compras.');
     }
 
-    const ids = await buscarProveedorIdsPorNombre(branchId, nombre, onProgress);
-    if (!ids || ids.length === 0) {
-      return { total_coincidencias: 0, filtros_aplicados: filtros, ultimas_compras: [] };
+    const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+      tabla: 'suppliers',
+      branchCol: 'branch_id',
+      branchId,
+      nombre,
+      onProgress,
+      etiqueta: 'proveedor'
+    });
+
+    if (!idsExactos || idsExactos.length === 0) {
+      return {
+        total_coincidencias: 0,
+        sugerencias_similares: sugerencias,
+        filtros_aplicados: filtros,
+        ultimas_compras: []
+      };
     }
 
-    const proveedorId = ids[0];
+    const proveedorId = idsExactos[0];
     onProgress?.('Consultando compras registradas del proveedor...');
     const [resTotal, resCompras] = await Promise.all([
       gastos.getTotalByProveedor(proveedorId),
@@ -296,28 +467,28 @@ const METODOS_GET = {
     onProgress?.('Consultando personal, permisos y módulos asignados...');
 
     const raw = await Personal.getAll(empId);
-    let lista = raw || [];
+    let base = raw || [];
 
     if (filtros.is_active === 'true' || filtros.is_active === true) {
-      lista = lista.filter((p) => p.is_active !== false);
+      base = base.filter((p) => p.is_active !== false);
     } else if (filtros.is_active === 'false' || filtros.is_active === false) {
-      lista = lista.filter((p) => p.is_active === false);
+      base = base.filter((p) => p.is_active === false);
     }
 
-    if (filtros.search) {
-      lista = lista.filter((p) =>
-        coincideBusqueda(
-          [p.first_name, p.last_name, `${p.first_name || ''} ${p.last_name || ''}`, p.cargo, p.email, p.sucursal?.name],
-          filtros.search
-        )
-      );
-    }
+    const { exactos, sugerencias } = filtrarConSugerencias(
+      base,
+      filtros.search,
+      (p) => `${p.first_name || ''} ${p.last_name || ''}`.trim(),
+      (p) => [p.cargo, p.email, p.sucursal?.name]
+    );
 
-    return {
-      total_coincidencias: lista.length,
-      mostrados: Math.min(lista.length, LIMITE_FILAS_IA),
+    const itemsRecortados = exactos.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
+      total_coincidencias: exactos.length,
+      mostrados: itemsRecortados.length,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: lista.slice(0, LIMITE_FILAS_IA).map((p) => ({
+      registros: itemsRecortados.map((p) => ({
         nombre: `${p.first_name || ''} ${p.last_name || ''}`.trim(),
         email: p.email || null,
         phone: p.phone || null,
@@ -334,7 +505,7 @@ const METODOS_GET = {
             }))
           : []
       }))
-    };
+    }, 'personal', itemsRecortados);
   },
 
   'productsAlmacen.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
@@ -350,7 +521,8 @@ const METODOS_GET = {
       return { total_coincidencias: 0, mostrados: 0, filtros_aplicados: filtros, registros: [] };
     }
 
-    const { items } = await paginarDe30En30(
+    const terminoPrincipal = limpiarTerminoBusquedaProducto(filtros.search);
+    let { items } = await paginarDe30En30(
       (page, limit) => productsAlmacen.getAll(
         empId,
         branchId,
@@ -358,7 +530,7 @@ const METODOS_GET = {
         ocultarStockCero,
         page,
         limit,
-        filtros.search || null,
+        terminoPrincipal,
         categoryId,
         sortOrder
       ),
@@ -366,15 +538,28 @@ const METODOS_GET = {
       'almacén'
     );
 
+    // Si buscó con término y no encontró nada, buscar sugerencias con raíz corta o tokens individuales
+    let sugerencias = [];
+    if (items.length === 0 && filtros.search) {
+      const tokens = extraerTokensRelevantes(filtros.search);
+      const raizCorta = tokens[0] ? singularizarPalabra(tokens[0]).slice(0, 4) : null;
+      if (raizCorta && raizCorta.length >= 3 && raizCorta !== terminoPrincipal) {
+        const resAlt = await productsAlmacen.getAll(empId, branchId, [], false, 1, 15, raizCorta, categoryId, sortOrder);
+        sugerencias = (resAlt?.data || []).map((p) => p.name).slice(0, 8);
+      }
+    }
+
     const stockTotal = items.reduce((acc, p) => acc + (Number(p.stock) || 0), 0);
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: items.length,
-      mostrados: Math.min(items.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       stock_total_coincidencias: Math.round(stockTotal * 100) / 100,
       sin_stock: items.filter((p) => (Number(p.stock) || 0) <= 0).length,
       bajo_stock_minimo: items.filter((p) => p.stock_minimo && (Number(p.stock) || 0) <= Number(p.stock_minimo)).length,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: items.slice(0, LIMITE_FILAS_IA).map((p) => ({
+      registros: itemsRecortados.map((p) => ({
         name: p.name,
         description: p.description || null,
         codigo_barras: p.codigo_barras || null,
@@ -400,7 +585,7 @@ const METODOS_GET = {
             }))
           : null
       }))
-    };
+    }, 'producto_almacen', itemsRecortados);
   },
 
   'productsAcopio.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
@@ -414,13 +599,14 @@ const METODOS_GET = {
       return { total_coincidencias: 0, mostrados: 0, filtros_aplicados: filtros, registros: [] };
     }
 
+    const terminoPrincipal = limpiarTerminoBusquedaProducto(filtros.search);
     const { items } = await paginarDe30En30(
       (page, limit) => productsAcopio.getAll(
         empId,
         [],
         page,
         limit,
-        filtros.search || null,
+        terminoPrincipal,
         categoryId,
         sortOrder
       ),
@@ -428,13 +614,25 @@ const METODOS_GET = {
       'materia prima'
     );
 
+    let sugerencias = [];
+    if (items.length === 0 && filtros.search) {
+      const tokens = extraerTokensRelevantes(filtros.search);
+      const raizCorta = tokens[0] ? singularizarPalabra(tokens[0]).slice(0, 4) : null;
+      if (raizCorta && raizCorta.length >= 3 && raizCorta !== terminoPrincipal) {
+        const resAlt = await productsAcopio.getAll(empId, [], 1, 15, raizCorta, categoryId, sortOrder);
+        sugerencias = (resAlt?.data || []).map((p) => p.name).slice(0, 8);
+      }
+    }
+
     const stockTotal = items.reduce((acc, p) => acc + (Number(p.quantity ?? p.stock) || 0), 0);
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: items.length,
-      mostrados: Math.min(items.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       stock_total_coincidencias: Math.round(stockTotal * 100) / 100,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: items.slice(0, LIMITE_FILAS_IA).map((p) => ({
+      registros: itemsRecortados.map((p) => ({
         name: p.name,
         description: p.description || null,
         stock: Number(p.quantity ?? p.stock) || 0,
@@ -453,7 +651,7 @@ const METODOS_GET = {
             }))
           : null
       }))
-    };
+    }, 'producto_acopio', itemsRecortados);
   },
 
   'movimientosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
@@ -462,13 +660,28 @@ const METODOS_GET = {
 
     let clienteId = null;
     if (filtros.cliente_nombre) {
-      const ids = await buscarClienteIdsPorNombre(branchId, filtros.cliente_nombre, onProgress);
-      if (!ids || ids.length === 0) {
-        return { total_coincidencias: 0, mostrados: 0, rango_fecha: rangoInfo, filtros_aplicados: filtros, registros: [] };
+      const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+        tabla: 'clients',
+        branchCol: 'branch_id',
+        branchId,
+        nombre: filtros.cliente_nombre,
+        onProgress,
+        etiqueta: 'cliente'
+      });
+      if (!idsExactos || idsExactos.length === 0) {
+        return {
+          total_coincidencias: 0,
+          mostrados: 0,
+          sugerencias_similares: sugerencias,
+          rango_fecha: rangoInfo,
+          filtros_aplicados: filtros,
+          registros: []
+        };
       }
-      clienteId = ids.join(',');
+      clienteId = idsExactos.join(',');
     }
 
+    const terminoProducto = filtros.search ? limpiarTerminoBusquedaProducto(filtros.search) : null;
     const { items } = await paginarDe30En30(
       (page, limit) => movimientosAlmacen.getAll(
         branchId,
@@ -477,7 +690,7 @@ const METODOS_GET = {
         filtros.tipo || null,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
-        filtros.search || null,
+        terminoProducto,
         clienteId,
         filtroFecha
       ),
@@ -487,10 +700,12 @@ const METODOS_GET = {
 
     const registros = items.map((m) => ({
       id: m.id,
+      codigo: m.codigo || null,
       type: m.type,
       estado: m.estado,
       fecha: m.fecha,
       numero_orden: m.numero_orden || null,
+      agrupado: m.agrupado ?? null,
       concepto: m.concepto || null,
       observaciones: m.observaciones || null,
       descuento: m.descuento ?? null,
@@ -520,6 +735,7 @@ const METODOS_GET = {
           if (!det?.success || !det.data) return null;
           const d = det.data;
           return {
+            codigo: d.codigo || mov.codigo || null,
             concepto: d.concepto || mov.concepto || null,
             observaciones: d.observaciones || mov.observaciones || null,
             descuento: d.descuento ?? mov.descuento ?? null,
@@ -540,7 +756,7 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,
       monto_total_valido: montoTotalValido,
@@ -549,7 +765,7 @@ const METODOS_GET = {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'movimiento_almacen', items.slice(0, LIMITE_FILAS_IA));
   },
 
   'movimientosAlmacen.getTopClientesCompradores': async ({ branchId, filtros = {}, onProgress }) => {
@@ -599,6 +815,7 @@ const METODOS_GET = {
     requerirBranchId(branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
 
+    const terminoProducto = filtros.search ? limpiarTerminoBusquedaProducto(filtros.search) : null;
     const { items } = await paginarDe30En30(
       (page, limit) => movimientosAcopio.getAll(
         branchId,
@@ -607,7 +824,7 @@ const METODOS_GET = {
         filtros.tipo || null,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
-        filtros.search || null,
+        terminoProducto,
         null,
         filtroFecha
       ),
@@ -616,6 +833,8 @@ const METODOS_GET = {
     );
 
     const registros = items.map((m) => ({
+      codigo: m.codigo || null,
+      numero_orden: m.numero_orden || null,
       type: m.type,
       estado: m.estado,
       fecha: m.fecha || m.date,
@@ -631,14 +850,15 @@ const METODOS_GET = {
       responsable: obtenerNombreResponsable(m)
     }));
 
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: Math.min(registros.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       por_estado: resumirPorEstado(registros, 'total'),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registros.slice(0, LIMITE_FILAS_IA)
-    };
+    }, 'movimiento_acopio', itemsRecortados);
   },
 
   'pedidosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
@@ -662,11 +882,15 @@ const METODOS_GET = {
 
     const registros = items.map((p) => ({
       id: p.id,
-      codigo: p.codigo || p.numero_pedido || p.id,
+      codigo: p.codigo || (p.numero_pedido ? String(p.numero_pedido) : null),
       numero_pedido: p.numero_pedido || null,
       estado: p.estado,
       fecha: p.fecha,
       fecha_entregado: p.fecha_entregado || null,
+      agrupado: p.agrupado ?? null,
+      tipo_precio: p.precio?.name || null,
+      sucursal: p.sucursal?.name || null,
+      sucursal_destino: p.sucursal_destino?.name || null,
       observaciones: p.observaciones || null,
       metodo_pago: p.movimiento_salida?.metodo_pago || null,
       total: Number(p.total) || 0,
@@ -696,7 +920,11 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    const itemsConDestino = items.slice(0, LIMITE_FILAS_IA).map((p) => ({
+      ...p,
+      destino: String(p.sucursal_destino_id || '') === String(branchId)
+    }));
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,
       por_estado: resumirPorEstado(registros, 'total'),
@@ -704,7 +932,7 @@ const METODOS_GET = {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'pedido_almacen', itemsConDestino);
   },
 
   'pedidosAlmacen.getPedidosAnuales': async ({ branchId, onProgress }) => {
@@ -735,25 +963,30 @@ const METODOS_GET = {
     );
 
     const registros = items.map((p) => ({
-      codigo: p.codigo || p.id,
+      codigo: p.codigo || (p.numero_pedido ? String(p.numero_pedido) : null),
+      numero_pedido: p.numero_pedido || null,
       estado: p.estado,
+      estado_entrega: p.estado_entrega || null,
       fecha: p.fecha,
       fecha_entregado: p.fecha_entregado || null,
       producto: p.producto_acopio?.name || p.producto?.name || null,
       cantidad: p.cantidad ?? null,
+      tipo_medida: p.tipo_medida || null,
       cantidad_entregada: p.cantidad_entregada ?? null,
+      sucursal: p.sucursal?.name || null,
       observaciones: p.observaciones || null,
       responsable: obtenerNombreResponsable(p)
     }));
 
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: Math.min(registros.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       por_estado: resumirPorEstado(registros),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registros.slice(0, LIMITE_FILAS_IA)
-    };
+    }, 'pedido_acopio', itemsRecortados);
   },
 
   'cotizaciones.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
@@ -762,11 +995,25 @@ const METODOS_GET = {
 
     let clienteId = null;
     if (filtros.cliente_nombre) {
-      const ids = await buscarClienteIdsPorNombre(branchId, filtros.cliente_nombre, onProgress);
-      if (!ids || ids.length === 0) {
-        return { total_coincidencias: 0, mostrados: 0, rango_fecha: rangoInfo, filtros_aplicados: filtros, registros: [] };
+      const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+        tabla: 'clients',
+        branchCol: 'branch_id',
+        branchId,
+        nombre: filtros.cliente_nombre,
+        onProgress,
+        etiqueta: 'cliente'
+      });
+      if (!idsExactos || idsExactos.length === 0) {
+        return {
+          total_coincidencias: 0,
+          mostrados: 0,
+          sugerencias_similares: sugerencias,
+          rango_fecha: rangoInfo,
+          filtros_aplicados: filtros,
+          registros: []
+        };
       }
-      clienteId = ids[0];
+      clienteId = idsExactos[0];
     }
 
     const { items } = await paginarDe30En30(
@@ -786,8 +1033,9 @@ const METODOS_GET = {
 
     const registros = items.map((c) => ({
       id: c.id,
-      codigo: c.codigo || c.id,
+      codigo: c.codigo || (c.numero_cotizacion ? String(c.numero_cotizacion) : null),
       numero_cotizacion: c.numero_cotizacion || null,
+      agrupado: c.agrupado ?? null,
       estado: c.estado,
       fecha: c.fecha,
       fecha_vencimiento: c.fecha_vencimiento || null,
@@ -821,7 +1069,7 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,
       por_estado: resumirPorEstado(registros, 'total'),
@@ -829,7 +1077,7 @@ const METODOS_GET = {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'cotizacion', items.slice(0, LIMITE_FILAS_IA));
   },
 
   'conteos.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
@@ -850,7 +1098,8 @@ const METODOS_GET = {
     });
 
     if (filtros.search) {
-      items = items.filter((c) => coincideBusqueda([c.codigo, c.observaciones], filtros.search));
+      const { exactos } = filtrarConSugerencias(items, filtros.search, (c) => c.codigo || '', (c) => [c.observaciones]);
+      items = exactos;
     }
 
     let recortados = items.slice(0, LIMITE_FILAS_IA).map((c) => ({
@@ -884,14 +1133,14 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: items.length,
       mostrados: registrosLimpios.length,
       incluye_detalle: Boolean(incluirDetalle),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'conteo', items.slice(0, LIMITE_FILAS_IA));
   },
 
   'gastos.getAll': async ({ branchId, filtros = {}, onProgress }) => {
@@ -900,11 +1149,25 @@ const METODOS_GET = {
 
     let proveedorId = null;
     if (filtros.proveedor_nombre) {
-      const ids = await buscarProveedorIdsPorNombre(branchId, filtros.proveedor_nombre, onProgress);
-      if (!ids || ids.length === 0) {
-        return { total_coincidencias: 0, mostrados: 0, rango_fecha: rangoInfo, filtros_aplicados: filtros, registros: [] };
+      const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+        tabla: 'suppliers',
+        branchCol: 'branch_id',
+        branchId,
+        nombre: filtros.proveedor_nombre,
+        onProgress,
+        etiqueta: 'proveedor'
+      });
+      if (!idsExactos || idsExactos.length === 0) {
+        return {
+          total_coincidencias: 0,
+          mostrados: 0,
+          sugerencias_similares: sugerencias,
+          rango_fecha: rangoInfo,
+          filtros_aplicados: filtros,
+          registros: []
+        };
       }
-      proveedorId = ids[0];
+      proveedorId = idsExactos[0];
     }
 
     const { items } = await paginarDe30En30(
@@ -923,6 +1186,7 @@ const METODOS_GET = {
     );
 
     const registros = items.map((g) => ({
+      ...(g.codigo ? { codigo: g.codigo } : {}),
       concepto: g.concepto || g.descripcion || g.description || null,
       monto: Number(g.valor ?? g.monto ?? g.total) || 0,
       metodo_pago: g.metodo_pago || null,
@@ -933,15 +1197,16 @@ const METODOS_GET = {
     }));
 
     const montoTotal = Math.round(registros.reduce((acc, g) => acc + g.monto, 0) * 100) / 100;
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
 
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: Math.min(registros.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       monto_total_coincidencias: montoTotal,
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registros.slice(0, LIMITE_FILAS_IA)
-    };
+    }, 'pago', itemsRecortados);
   },
 
   'gastos.getResumenBalance': async ({ branchId, filtros = {}, onProgress }) => {
@@ -967,11 +1232,25 @@ const METODOS_GET = {
 
     let clienteId = null;
     if (filtros.cliente_nombre) {
-      const ids = await buscarClienteIdsPorNombre(branchId, filtros.cliente_nombre, onProgress);
-      if (!ids || ids.length === 0) {
-        return { total_coincidencias: 0, mostrados: 0, rango_fecha: rangoInfo, filtros_aplicados: filtros, registros: [] };
+      const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+        tabla: 'clients',
+        branchCol: 'branch_id',
+        branchId,
+        nombre: filtros.cliente_nombre,
+        onProgress,
+        etiqueta: 'cliente'
+      });
+      if (!idsExactos || idsExactos.length === 0) {
+        return {
+          total_coincidencias: 0,
+          mostrados: 0,
+          sugerencias_similares: sugerencias,
+          rango_fecha: rangoInfo,
+          filtros_aplicados: filtros,
+          registros: []
+        };
       }
-      clienteId = ids.join(',');
+      clienteId = idsExactos.join(',');
     }
 
     const { items } = await paginarDe30En30(
@@ -991,6 +1270,7 @@ const METODOS_GET = {
 
     const registros = items.map((d) => ({
       id: d.id,
+      ...(d.codigo ? { codigo: d.codigo } : {}),
       concepto: d.concepto || null,
       monto_total: Number(d.monto_total) || 0,
       saldo_pendiente: Number(d.saldo_pendiente) || 0,
@@ -1027,7 +1307,7 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,
       monto_total_coincidencias: montoTotal,
@@ -1037,7 +1317,7 @@ const METODOS_GET = {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'deuda', items.slice(0, LIMITE_FILAS_IA));
   },
 
   'deudas.getSaldoPendienteByCliente': async ({ branchId, filtros = {}, onProgress }) => {
@@ -1047,13 +1327,25 @@ const METODOS_GET = {
       throw new Error('Indica el nombre del cliente para consultar su saldo pendiente.');
     }
 
-    const ids = await buscarClienteIdsPorNombre(branchId, nombre, onProgress);
-    if (!ids || ids.length === 0) {
-      return { total_coincidencias: 0, filtros_aplicados: filtros, saldo_pendiente_total: 0 };
+    const { idsExactos, sugerencias } = await buscarEntidadConSugerenciasSQL({
+      tabla: 'clients',
+      branchCol: 'branch_id',
+      branchId,
+      nombre,
+      onProgress,
+      etiqueta: 'cliente'
+    });
+    if (!idsExactos || idsExactos.length === 0) {
+      return {
+        total_coincidencias: 0,
+        sugerencias_similares: sugerencias,
+        filtros_aplicados: filtros,
+        saldo_pendiente_total: 0
+      };
     }
 
     onProgress?.('Calculando saldo pendiente total del cliente...');
-    const res = await deudas.getSaldoPendienteByCliente(ids[0]);
+    const res = await deudas.getSaldoPendienteByCliente(idsExactos[0]);
     if (res?.success === false) throw new Error(res.message || 'Error al calcular saldo pendiente');
     return {
       filtros_aplicados: filtros,
@@ -1109,26 +1401,31 @@ const METODOS_GET = {
 
     const registros = items.map((r) => ({
       fecha: r.fecha,
+      fecha_verificado: r.fecha_verificado || null,
       estado: r.estado,
       proceso: r.proceso || null,
       lote: r.lote ?? null,
+      microondas: r.microondas ?? null,
+      vencimiento: r.vencimiento || null,
       producto: r.producto_almacen?.name || null,
       sucursal: r.sucursal?.name || null,
       terminados: r.terminados ?? null,
       cantidad_verificada: r.cantidad_verificada ?? null,
+      cantidad_ingresada: r.cantidad_ingresada ?? null,
       envases_terminados: r.envases_terminados ?? null,
       observaciones: r.observaciones || null,
       responsable: obtenerNombreResponsable(r)
     }));
 
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: Math.min(registros.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       por_estado: resumirPorEstado(registros),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registros.slice(0, LIMITE_FILAS_IA)
-    };
+    }, 'registro_damabrava', itemsRecortados);
   },
 
   'registrosProduccionDamabrava.getByUser': async ({ user, filtros = {}, onProgress }) => {
@@ -1155,24 +1452,29 @@ const METODOS_GET = {
 
     const registros = items.map((r) => ({
       fecha: r.fecha,
+      fecha_verificado: r.fecha_verificado || null,
       estado: r.estado,
       proceso: r.proceso || null,
       lote: r.lote ?? null,
+      microondas: r.microondas ?? null,
+      vencimiento: r.vencimiento || null,
       producto: r.producto_almacen?.name || null,
       terminados: r.terminados ?? null,
       cantidad_verificada: r.cantidad_verificada ?? null,
+      cantidad_ingresada: r.cantidad_ingresada ?? null,
       envases_terminados: r.envases_terminados ?? null,
       observaciones: r.observaciones || null
     }));
 
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: Math.min(registros.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
       por_estado: resumirPorEstado(registros),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
       registros: registros.slice(0, LIMITE_FILAS_IA)
-    };
+    }, 'registro_damabrava', itemsRecortados);
   },
 
   'reglasProduccionDamabrava.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
@@ -1184,15 +1486,25 @@ const METODOS_GET = {
     let items = Array.isArray(res?.data) ? res.data : [];
     items = items.filter((r) => !r.empresa_id || String(r.empresa_id) === String(empId));
 
+    let sugerencias = [];
     if (filtros.search) {
-      items = items.filter((r) => coincideBusqueda([r.producto_almacen?.name, r.contiene], filtros.search));
+      const { exactos, sugerencias: sugs } = filtrarConSugerencias(
+        items,
+        filtros.search,
+        (r) => r.producto_almacen?.name || r.contiene || '',
+        (r) => [r.contiene]
+      );
+      items = exactos;
+      sugerencias = sugs;
     }
 
-    return {
+    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
+    return adjuntarMetaAccion({
       total_coincidencias: items.length,
-      mostrados: Math.min(items.length, LIMITE_FILAS_IA),
+      mostrados: itemsRecortados.length,
+      sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: items.slice(0, LIMITE_FILAS_IA).map((r) => ({
+      registros: itemsRecortados.map((r) => ({
         general: r.general,
         contiene: r.contiene || null,
         producto: r.producto_almacen?.name || null,
@@ -1203,7 +1515,7 @@ const METODOS_GET = {
         envasado: r.envasado ?? null,
         etiquetado: r.etiquetado ?? null
       }))
-    };
+    }, 'regla_damabrava', itemsRecortados);
   },
 
   'pagosDamabrava.getAll': async ({ branchId, empresaId, filtros = {}, incluirDetalle = false, onProgress }) => {
@@ -1265,14 +1577,14 @@ const METODOS_GET = {
     }
 
     const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
-    return {
+    return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,
       por_estado: resumirPorEstado(registros, 'total_con_ajustes'),
       incluye_detalle_registros: Boolean(incluirDetalle),
       filtros_aplicados: filtros,
       registros: registrosLimpios
-    };
+    }, 'pago_damabrava', items.slice(0, LIMITE_FILAS_IA));
   }
 };
 

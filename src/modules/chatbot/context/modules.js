@@ -165,7 +165,7 @@ const MODULES_CONTEXT = [
         acceptedFilters: ['tipo', 'estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'movimientosAlmacen.getById (obtiene productos, cantidades, precios, subtotales, concepto, observaciones, descuento, aumento y deudas/pedidos asociados)',
-        returns: 'type, estado, fecha, numero_orden, concepto, observaciones, descuento, aumento, porcentaje, total, metodo_pago, tipo_precio, cliente, proveedor, sucursal, responsable y productos si incluir_detalle=true'
+        returns: 'codigo (ej. MAV/MAE), type, estado, fecha, numero_orden, agrupado, concepto, observaciones, descuento, aumento, porcentaje, total, metodo_pago, tipo_precio, cliente, proveedor, sucursal, responsable y productos si incluir_detalle=true'
       },
       {
         id: 'movimientosAlmacen.getTopClientesCompradores',
@@ -205,7 +205,7 @@ const MODULES_CONTEXT = [
         description: 'Consulta movimientos de materia prima en SQL filtrando por tipo, estado, fecha y búsqueda. Incluye producto, cantidad, unidad, proveedor, cliente y responsable.',
         acceptedFilters: ['tipo', 'estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: false,
-        returns: 'type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable'
+        returns: 'codigo (ej. MAE/MAS), numero_orden, type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable'
       }
     ]
   },
@@ -233,7 +233,7 @@ const MODULES_CONTEXT = [
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'pedidosAlmacen.getProductos (obtiene los productos, cantidades y precios de cada pedido por ID)',
-        returns: 'codigo, numero_pedido, estado, fecha, fecha_entregado, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
+        returns: 'codigo (ej. PA-...), numero_pedido, estado, fecha, fecha_entregado, agrupado, tipo_precio, sucursal, sucursal_destino, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
       },
       {
         id: 'pedidosAlmacen.getPedidosAnuales',
@@ -249,7 +249,7 @@ const MODULES_CONTEXT = [
         description: 'Consulta pedidos de materia prima en SQL filtrando por estado, fecha y búsqueda.',
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: false,
-        returns: 'codigo, estado, fecha, fecha_entregado, producto, cantidad, cantidad_entregada, observaciones, responsable'
+        returns: 'codigo, numero_pedido, estado, estado_entrega, fecha, fecha_entregado, producto, cantidad, tipo_medida, cantidad_entregada, sucursal, observaciones, responsable'
       }
     ]
   },
@@ -452,7 +452,7 @@ const MODULES_CONTEXT = [
         description: 'Consulta registros de producción de Damabrava en SQL filtrando por estado (pendiente = sin verificar, verificado, Ingresado), búsqueda, fecha y ordenamiento, recorriendo de 30 en 30.',
         acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
         supportsDetail: false,
-        returns: 'total_coincidencias, por_estado y registros (fecha, estado, proceso, lote, producto, sucursal, terminados, cantidad_verificada, envases_terminados, observaciones, responsable)'
+        returns: 'total_coincidencias, por_estado y registros (fecha, fecha_verificado, estado, proceso, lote, microondas, vencimiento, producto, sucursal, terminados, cantidad_verificada, cantidad_ingresada, envases_terminados, observaciones, responsable)'
       }
     ]
   },
@@ -475,7 +475,7 @@ const MODULES_CONTEXT = [
         description: 'Consulta los registros de producción propios del usuario logueado en Damabrava, filtrando por estado, fecha y búsqueda.',
         acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
         supportsDetail: false,
-        returns: 'total_coincidencias, por_estado y registros propios (fecha, estado, proceso, lote, producto, terminados, cantidad_verificada, observaciones)'
+        returns: 'total_coincidencias, por_estado y registros propios (fecha, fecha_verificado, estado, proceso, lote, microondas, vencimiento, producto, terminados, cantidad_verificada, cantidad_ingresada, envases_terminados, observaciones)'
       }
     ]
   },

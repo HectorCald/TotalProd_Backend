@@ -39,7 +39,13 @@ class chatbotController {
     };
 
     try {
-      const { mensaje } = req.body || {};
+      const { mensaje, contexto } = req.body || {};
+      const contextoValido = contexto && typeof contexto === 'object' && typeof contexto.respuesta === 'string' && contexto.respuesta.trim()
+        ? {
+            pregunta: typeof contexto.pregunta === 'string' ? contexto.pregunta.trim() : '',
+            respuesta: contexto.respuesta.trim()
+          }
+        : null;
       const branchId =
         req.body?.branch_id ||
         req.body?.sucu_id ||
@@ -57,12 +63,13 @@ class chatbotController {
         req.user?.company_id ||
         null;
 
-      console.log(`[Chatbot:${requestId}] 1. Mensaje recibido en controlador (sin historial)`, {
+      console.log(`[Chatbot:${requestId}] 1. Mensaje recibido en controlador`, {
         userId: req.user?.id || null,
         userType: req.user?.type || null,
         branchId,
         empresaId,
         usarStream,
+        tieneContexto: Boolean(contextoValido),
         mensaje: typeof mensaje === 'string' ? mensaje.slice(0, 200) : mensaje
       });
 
@@ -84,6 +91,7 @@ class chatbotController {
       const resultado = await CerebroIA.procesarMensaje({
         requestId,
         mensaje: mensaje.trim(),
+        contexto: contextoValido,
         branchId,
         empresaId,
         user: req.user,
