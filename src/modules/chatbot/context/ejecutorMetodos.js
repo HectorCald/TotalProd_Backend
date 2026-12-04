@@ -384,6 +384,86 @@ const adjuntarMetaAccion = (resultado, tipoEntidad, itemsRaw = []) => {
   return resultado;
 };
 
+const formatearRecetaIngrediente = (rd) => {
+  const insumoObj = rd?.products_acopio || {};
+  const tm = insumoObj.type_measure || {};
+  const cantidadNum = Number(rd?.cantidad);
+  const valueFactor = Number(tm.value);
+  let cantidadEquivalente = null;
+  if (Number.isFinite(cantidadNum) && cantidadNum > 0 && Number.isFinite(valueFactor) && valueFactor > 0 && cantidadNum < 1 && tm.code_menor) {
+    cantidadEquivalente = `${Math.round(cantidadNum * valueFactor)} ${tm.code_menor}`;
+  }
+  return {
+    insumo: insumoObj.name || null,
+    cantidad: rd?.cantidad ?? null,
+    unidad: tm.code || tm.name || null,
+    cantidad_equivalente: cantidadEquivalente,
+    stock_actual_insumo: insumoObj.quantity ?? null
+  };
+};
+
+const resumenGastoPorId = async (gastoId) => {
+  if (!gastoId) return null;
+  const res = await gastos.getById(gastoId);
+  const g = res?.success ? res.data : null;
+  if (!g) return null;
+  return {
+    concepto: g.concepto || null,
+    valor: Number(g.valor) || 0,
+    metodo_pago: g.metodo_pago || null,
+    fecha: g.fecha_gasto || null,
+    proveedor: g.proveedor?.name || null
+  };
+};
+
+const resumenMovAlmacenPorId = async (movId) => {
+  if (!movId) return null;
+  const res = await movimientosAlmacen.getById(movId);
+  const m = res?.success ? res.data : null;
+  if (!m) return null;
+  return {
+    codigo: m.codigo || null,
+    tipo: m.type || null,
+    estado: m.estado || null,
+    fecha: m.fecha || null,
+    numero_orden: m.numero_orden || null,
+    total: Number(m.total) || 0,
+    metodo_pago: m.metodo_pago || null
+  };
+};
+
+const resumenMovAcopioPorId = async (movId) => {
+  if (!movId) return null;
+  const res = await movimientosAcopio.getById(movId);
+  const m = res?.success ? res.data : null;
+  if (!m) return null;
+  return {
+    codigo: m.codigo || null,
+    tipo: m.type || null,
+    estado: m.estado || null,
+    fecha: m.date || m.fecha || null,
+    producto: m.product?.name || null,
+    cantidad: Number(m.quantity) || 0,
+    unidad: m.product?.type_measure?.code || null
+  };
+};
+
+const resumenPedidoAcopioPorId = async (pedId) => {
+  if (!pedId) return null;
+  const res = await pedidosAcopio.getById(pedId);
+  const p = res?.success ? res.data : null;
+  if (!p) return null;
+  return {
+    codigo: p.codigo || null,
+    numero_pedido: p.numero_pedido || null,
+    estado: p.estado || null,
+    estado_entrega: p.estado_entrega || null,
+    producto: p.producto_acopio?.name || null,
+    cantidad: Number(p.cantidad) || 0,
+    tipo_medida: p.tipo_medida || null
+  };
+};
+
 const procesarRegistrosProduccionDamabrava = async ({
   items = [],
   branchId,
@@ -475,7 +555,7 @@ const procesarRegistrosProduccionDamabrava = async ({
 };
 
 const METODOS_GET = {
-  'clients.getAll': async ({ branchId, filtros = {}, onProgress }) => {
+  'clients.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
     requerirBranchId(branchId);
     onProgress?.('Consultando clientes con filtros...');
 
@@ -494,26 +574,45 @@ const METODOS_GET = {
     });
 
     const itemsRecortados = lista.slice(0, LIMITE_FILAS_IA);
+    let registros = itemsRecortados.map((c) => ({
+      id: c.id,
+      name: c.name,
+      phone: c.phone || null,
+      description: c.description || null,
+      description_location: c.description_location || null,
+      location: c.location || null,
+      total_orders: c.total_orders ?? 0,
+      fee_porcentaje: c.fee ?? 0,
+      is_active: c.is_active !== false,
+      created_at: c.created_at || null
+    }));
+
+    if (incluirDetalle && registros.length > 0) {
+      registros = await enriquecerConDetalles(
+        registros,
+        LIMITE_DETALLE,
+        async (cli) => {
+          const res = await deudas.getSaldoPendienteByCliente(cli.id);
+          if (!res?.success) return null;
+          return { saldo_pendiente_deuda: Number(res.data?.saldo_pendiente) || 0 };
+        },
+        onProgress,
+        'Calculando deuda pendiente de clientes'
+      );
+    }
+
+    const registrosLimpios = registros.map(({ id, ...resto }) => resto);
     return adjuntarMetaAccion({
       total_coincidencias: lista.length,
-      mostrados: itemsRecortados.length,
+      mostrados: registrosLimpios.length,
+      incluye_deuda: Boolean(incluirDetalle),
       sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: itemsRecortados.map((c) => ({
-        name: c.name,
-        phone: c.phone || null,
-        description: c.description || null,
-        description_location: c.description_location || null,
-        location: c.location || null,
-        total_orders: c.total_orders ?? 0,
-        fee_porcentaje: c.fee ?? 0,
-        is_active: c.is_active !== false,
-        created_at: c.created_at || null
-      }))
+      registros: registrosLimpios
     }, 'cliente', itemsRecortados);
   },
 
-  'proveedores.getAll': async ({ branchId, filtros = {}, onProgress }) => {
+  'proveedores.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
     requerirBranchId(branchId);
     onProgress?.('Consultando proveedores con filtros...');
 
@@ -528,18 +627,44 @@ const METODOS_GET = {
     const lista = [...exactos].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
 
     const itemsRecortados = lista.slice(0, LIMITE_FILAS_IA);
+    let registros = itemsRecortados.map((p) => ({
+      id: p.id,
+      name: p.name,
+      phone: p.phone || null,
+      description: p.description || null,
+      calification: p.calification ?? null,
+      created_at: p.created_at || null
+    }));
+
+    if (incluirDetalle && registros.length > 0) {
+      registros = await enriquecerConDetalles(
+        registros,
+        LIMITE_DETALLE,
+        async (prov) => {
+          const [resTotal, resProd, resCompras] = await Promise.all([
+            gastos.getTotalByProveedor(prov.id),
+            proveedores.getCantidadProductosByProveedor(prov.id),
+            gastos.getUltimasComprasAcopioByProveedor(prov.id, 5)
+          ]);
+          return {
+            total_compras_registradas: resTotal?.success ? (resTotal.data?.total_compras ?? 0) : 0,
+            cantidad_productos: resProd?.success ? (resProd.data?.cantidad_productos ?? 0) : 0,
+            ultimas_compras_acopio: resCompras?.success ? (resCompras.data || []) : []
+          };
+        },
+        onProgress,
+        'Consultando compras y fórmula de proveedores'
+      );
+    }
+
+    const registrosLimpios = registros.map(({ id, ...resto }) => resto);
     return adjuntarMetaAccion({
       total_coincidencias: lista.length,
-      mostrados: itemsRecortados.length,
+      mostrados: registrosLimpios.length,
+      incluye_detalle: Boolean(incluirDetalle),
       sugerencias_similares: sugerencias,
       filtros_aplicados: filtros,
-      registros: itemsRecortados.map((p) => ({
-        name: p.name,
-        phone: p.phone || null,
-        description: p.description || null,
-        calification: p.calification ?? null,
-        created_at: p.created_at || null
-      }))
+      registros: registrosLimpios
     }, 'proveedor', itemsRecortados);
   },
 
@@ -658,14 +783,36 @@ const METODOS_GET = {
       'almacén'
     );
 
-    // Si buscó con término y no encontró nada, buscar sugerencias con raíz corta o tokens individuales
+    // Si buscó con término y no encontró por nombre, intentar por código de barras o sugerencias de raíz corta
     let sugerencias = [];
     if (items.length === 0 && filtros.search) {
-      const tokens = extraerTokensRelevantes(filtros.search);
-      const raizCorta = tokens[0] ? singularizarPalabra(tokens[0]).slice(0, 4) : null;
-      if (raizCorta && raizCorta.length >= 3 && raizCorta !== terminoPrincipal) {
-        const resAlt = await productsAlmacen.getAll(empId, branchId, [], false, 1, 15, raizCorta, categoryId, sortOrder);
-        sugerencias = (resAlt?.data || []).map((p) => p.name).slice(0, 8);
+      const { items: todos } = await paginarDe30En30(
+        (page, limit) => productsAlmacen.getAll(empId, branchId, [], ocultarStockCero, page, limit, null, categoryId, sortOrder),
+        onProgress,
+        'almacén'
+      );
+      const busqNorm = normalizarTexto(filtros.search);
+      const porBarcode = todos.filter((p) => p.codigo_barras && normalizarTexto(p.codigo_barras).includes(busqNorm));
+      if (porBarcode.length > 0) {
+        items = porBarcode;
+      } else {
+        const resSim = filtrarConSugerencias(
+          todos,
+          filtros.search,
+          (p) => p.name,
+          (p) => [
+            p.description,
+            p.codigo_barras,
+            ...(Array.isArray(p.recetas)
+              ? p.recetas.flatMap((r) => (r.recetas_detalle || []).map((rd) => rd.products_acopio?.name).filter(Boolean))
+              : [])
+          ]
+        );
+        if (resSim.exactos.length > 0) {
+          items = resSim.exactos;
+        } else {
+          sugerencias = resSim.sugerencias;
+        }
       }
     }
 
@@ -697,11 +844,7 @@ const METODOS_GET = {
         receta: Array.isArray(p.recetas) && p.recetas.length > 0
           ? p.recetas.map((r) => ({
               descripcion: r.descripcion || null,
-              ingredientes: (r.recetas_detalle || []).map((rd) => ({
-                insumo: rd.products_acopio?.name || null,
-                cantidad: rd.cantidad ?? null,
-                unidad: rd.products_acopio?.type_measure?.code || rd.products_acopio?.type_measure?.name || null
-              }))
+              ingredientes: (r.recetas_detalle || []).map(formatearRecetaIngrediente)
             }))
           : null
       }))
@@ -720,7 +863,7 @@ const METODOS_GET = {
     }
 
     const terminoPrincipal = limpiarTerminoBusquedaProducto(filtros.search);
-    const { items } = await paginarDe30En30(
+    let { items } = await paginarDe30En30(
       (page, limit) => productsAcopio.getAll(
         empId,
         [],
@@ -736,11 +879,26 @@ const METODOS_GET = {
 
     let sugerencias = [];
     if (items.length === 0 && filtros.search) {
-      const tokens = extraerTokensRelevantes(filtros.search);
-      const raizCorta = tokens[0] ? singularizarPalabra(tokens[0]).slice(0, 4) : null;
-      if (raizCorta && raizCorta.length >= 3 && raizCorta !== terminoPrincipal) {
-        const resAlt = await productsAcopio.getAll(empId, [], 1, 15, raizCorta, categoryId, sortOrder);
-        sugerencias = (resAlt?.data || []).map((p) => p.name).slice(0, 8);
+      const { items: todos } = await paginarDe30En30(
+        (page, limit) => productsAcopio.getAll(empId, [], page, limit, null, categoryId, sortOrder),
+        onProgress,
+        'materia prima'
+      );
+      const resSim = filtrarConSugerencias(
+        todos,
+        filtros.search,
+        (p) => p.name,
+        (p) => [
+          p.description,
+          ...(Array.isArray(p.recetas_acopio)
+            ? p.recetas_acopio.flatMap((r) => (r.recetas_acopio_detalle || []).map((rd) => rd.products_acopio?.name).filter(Boolean))
+            : [])
+        ]
+      );
+      if (resSim.exactos.length > 0) {
+        items = resSim.exactos;
+      } else {
+        sugerencias = resSim.sugerencias;
       }
     }
 
@@ -763,11 +921,7 @@ const METODOS_GET = {
         recetas: Array.isArray(p.recetas_acopio) && p.recetas_acopio.length > 0
           ? p.recetas_acopio.map((r) => ({
               descripcion: r.description || null,
-              ingredientes: (r.recetas_acopio_detalle || []).map((rd) => ({
-                insumo: rd.products_acopio?.name || null,
-                cantidad: rd.cantidad ?? null,
-                unidad: rd.products_acopio?.type_measure?.code || null
-              }))
+              ingredientes: (r.recetas_acopio_detalle || []).map(formatearRecetaIngrediente)
             }))
           : null
       }))
@@ -860,14 +1014,33 @@ const METODOS_GET = {
             precio_unitario: p.precio_unitario ?? p.precio ?? null,
             subtotal: p.subtotal ?? p.total ?? null
           }));
+          const [deudaResumen, gastoResumen] = await Promise.all([
+            d.deudas?.[0]?.id
+              ? deudas.getById(d.deudas[0].id).then((r) => (r?.success && r.data ? {
+                  concepto: r.data.concepto || null,
+                  monto_total: Number(r.data.monto_total) || 0,
+                  saldo_pendiente: Number(r.data.saldo_pendiente) || 0,
+                  estado: r.data.estado || null,
+                  fecha_vencimiento: r.data.fecha_vencimiento || null
+                } : null)).catch(() => null)
+              : null,
+            d.gastos?.[0]?.id
+              ? resumenGastoPorId(d.gastos[0].id).catch(() => null)
+              : null
+          ]);
+          const pedidosVinculados = [
+            ...(d.pedidos_entrada || []).map((p) => ({ tipo: 'entrada', codigo: p.codigo || null, numero_pedido: p.numero_pedido || null })),
+            ...(d.pedidos_salida || []).map((p) => ({ tipo: 'salida', codigo: p.codigo || null, numero_pedido: p.numero_pedido || null }))
+          ];
           return {
             codigo: d.codigo || mov.codigo || null,
             concepto: d.concepto || mov.concepto || null,
             observaciones: d.observaciones || mov.observaciones || null,
             descuento: d.descuento ?? mov.descuento ?? null,
             aumento: d.aumento ?? mov.aumento ?? null,
-            tiene_deuda_asociada: Boolean(d.deudas && d.deudas.length > 0),
-            tiene_pedido_relacionado: Boolean(d.tiene_pedido_relacionado),
+            ...(deudaResumen ? { deuda_asociada: deudaResumen } : {}),
+            ...(gastoResumen ? { gasto_asociado: gastoResumen } : {}),
+            ...(pedidosVinculados.length > 0 ? { pedidos_relacionados: pedidosVinculados } : {}),
             cantidad_productos: listaProductos.length,
             ...(incluirProductosLista !== false ? { productos: listaProductos } : {})
           };
@@ -933,7 +1106,7 @@ const METODOS_GET = {
     return { rango_fecha: rangoInfo, filtros_aplicados: filtros, ...(res?.data || {}) };
   },
 
-  'movimientosAcopio.getAll': async ({ branchId, filtros = {}, onProgress }) => {
+  'movimientosAcopio.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
     requerirBranchId(branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
 
@@ -955,6 +1128,9 @@ const METODOS_GET = {
     );
 
     const registros = items.map((m) => ({
+      id: m.id,
+      gasto_id: m.gasto_id || null,
+      restar_ingredientes: Boolean(m.restar_ingredientes),
       codigo: m.codigo || null,
       numero_orden: m.numero_orden || null,
       type: m.type,
@@ -972,14 +1148,55 @@ const METODOS_GET = {
       responsable: obtenerNombreResponsable(m)
     }));
 
+    let recortados = registros.slice(0, LIMITE_FILAS_IA);
+    if (incluirDetalle && recortados.length > 0) {
+      recortados = await enriquecerConDetalles(
+        recortados,
+        LIMITE_DETALLE,
+        async (mov) => {
+          const [det, consumosRes] = await Promise.all([
+            movimientosAcopio.getById(mov.id).catch(() => null),
+            mov.restar_ingredientes
+              ? supabase
+                  .from('movimientos_acopio')
+                  .select('quantity, product:product_id(name, type_measure:type_measure_id(code))')
+                  .eq('movimiento_entrada_id', mov.id)
+                  .eq('type', 'consumo_receta')
+              : null
+          ]);
+          const d = det?.success ? det.data : null;
+          const gastoId = mov.gasto_id || d?.gastos?.[0]?.id || null;
+          const pedidoId = d?.pedidos_entrada?.[0]?.id || null;
+          const [gastoResumen, pedidoResumen] = await Promise.all([
+            gastoId ? resumenGastoPorId(gastoId).catch(() => null) : null,
+            pedidoId ? resumenPedidoAcopioPorId(pedidoId).catch(() => null) : null
+          ]);
+          const consumos = (consumosRes?.data || []).map((c) => ({
+            insumo: c.product?.name || null,
+            cantidad: Number(c.quantity) || 0,
+            unidad: c.product?.type_measure?.code || null
+          }));
+          return {
+            ...(gastoResumen ? { gasto_asociado: gastoResumen } : {}),
+            ...(pedidoResumen ? { pedido_origen: pedidoResumen } : {}),
+            ...(consumos.length > 0 ? { ingredientes_consumidos: consumos } : {})
+          };
+        },
+        onProgress,
+        'Obteniendo detalles vinculados de movimientos de materia prima'
+      );
+    }
+
+    const registrosLimpios = recortados.map(({ id, gasto_id, ...resto }) => resto);
     const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
     return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: itemsRecortados.length,
+      mostrados: registrosLimpios.length,
+      incluye_detalle: Boolean(incluirDetalle),
       por_estado: resumirPorEstado(registros, 'total'),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
-      registros: registros.slice(0, LIMITE_FILAS_IA)
+      registros: registrosLimpios
     }, 'movimiento_acopio', itemsRecortados);
   },
 
@@ -1005,6 +1222,8 @@ const METODOS_GET = {
 
     const registros = items.map((p) => ({
       id: p.id,
+      movimiento_salida_id: p.movimiento_salida_id || null,
+      movimiento_entrada_id: p.movimiento_entrada_id || null,
       codigo: p.codigo || (p.numero_pedido ? String(p.numero_pedido) : null),
       numero_pedido: p.numero_pedido || null,
       estado: p.estado,
@@ -1027,7 +1246,11 @@ const METODOS_GET = {
         recortados,
         LIMITE_DETALLE,
         async (ped) => {
-          const det = await pedidosAlmacen.getProductos(ped.id);
+          const [det, movSalida, movEntrada] = await Promise.all([
+            pedidosAlmacen.getProductos(ped.id),
+            resumenMovAlmacenPorId(ped.movimiento_salida_id).catch(() => null),
+            resumenMovAlmacenPorId(ped.movimiento_entrada_id).catch(() => null)
+          ]);
           if (!det?.success) return null;
           const listaProductos = (det.data || []).map((p) => ({
             nombre: p.producto_almacen?.name || 'Producto',
@@ -1035,16 +1258,18 @@ const METODOS_GET = {
             precio: p.precio_unitario ?? p.precio ?? null
           }));
           return {
+            ...(movSalida ? { movimiento_salida: movSalida } : {}),
+            ...(movEntrada ? { movimiento_entrada: movEntrada } : {}),
             cantidad_productos: listaProductos.length,
             ...(incluirProductosLista !== false ? { productos: listaProductos } : {})
           };
         },
         onProgress,
-        'Obteniendo productos de pedidos'
+        'Obteniendo productos y movimientos de pedidos'
       );
     }
 
-    const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
+    const registrosLimpios = recortados.map(({ id, movimiento_salida_id, movimiento_entrada_id, ...resto }) => resto);
     const itemsConDestino = items.slice(0, LIMITE_FILAS_IA).map((p) => ({
       ...p,
       destino: String(p.sucursal_destino_id || '') === String(branchId)
@@ -1068,7 +1293,7 @@ const METODOS_GET = {
     return res?.data || [];
   },
 
-  'pedidosAcopio.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
+  'pedidosAcopio.getAll': async ({ branchId, empresaId, filtros = {}, incluirDetalle = false, onProgress }) => {
     const empId = await requerirEmpresaId(empresaId, branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
     const terminoProducto = filtros.search ? limpiarTerminoBusquedaProducto(filtros.search) : null;
@@ -1089,6 +1314,10 @@ const METODOS_GET = {
     );
 
     const registros = items.map((p) => ({
+      id: p.id,
+      gasto_id: p.gasto_id || null,
+      gasto_otros_id: p.gasto_otros_id || null,
+      movimiento_entrada_id: p.movimiento_entrada_id || null,
       codigo: p.codigo || (p.numero_pedido ? String(p.numero_pedido) : null),
       numero_pedido: p.numero_pedido || null,
       estado: p.estado,
@@ -1099,19 +1328,46 @@ const METODOS_GET = {
       cantidad: p.cantidad ?? null,
       tipo_medida: p.tipo_medida || null,
       cantidad_entregada: p.cantidad_entregada ?? null,
+      unidad_entregada: p.unidad_entregada || null,
+      cantidad_piezas: p.cantidad_piezas ?? null,
+      medida_piezas: p.medida_piezas || null,
       sucursal: p.sucursal?.name || null,
       observaciones: p.observaciones || null,
       responsable: obtenerNombreResponsable(p)
     }));
 
+    let recortados = registros.slice(0, LIMITE_FILAS_IA);
+    if (incluirDetalle && recortados.length > 0) {
+      recortados = await enriquecerConDetalles(
+        recortados,
+        LIMITE_DETALLE,
+        async (ped) => {
+          const [gastoCompra, gastoTransporte, movEntrada] = await Promise.all([
+            resumenGastoPorId(ped.gasto_id).catch(() => null),
+            resumenGastoPorId(ped.gasto_otros_id).catch(() => null),
+            resumenMovAcopioPorId(ped.movimiento_entrada_id).catch(() => null)
+          ]);
+          return {
+            ...(gastoCompra ? { pago_compra: gastoCompra } : {}),
+            ...(gastoTransporte ? { pago_transporte: gastoTransporte } : {}),
+            ...(movEntrada ? { movimiento_entrada: movEntrada } : {})
+          };
+        },
+        onProgress,
+        'Obteniendo pagos y movimiento de pedidos de materia prima'
+      );
+    }
+
+    const registrosLimpios = recortados.map(({ id, gasto_id, gasto_otros_id, movimiento_entrada_id, ...resto }) => resto);
     const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
     return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: itemsRecortados.length,
+      mostrados: registrosLimpios.length,
+      incluye_detalle: Boolean(incluirDetalle),
       por_estado: resumirPorEstado(registros),
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
-      registros: registros.slice(0, LIMITE_FILAS_IA)
+      registros: registrosLimpios
     }, 'pedido_acopio', itemsRecortados);
   },
 
@@ -1251,6 +1507,7 @@ const METODOS_GET = {
             producto: d.producto_almacen?.name || d.producto_acopio?.name || 'Producto',
             sistema: d.sistema,
             fisico: d.fisico,
+            diferencia: Math.round(((Number(d.fisico) || 0) - (Number(d.sistema) || 0)) * 100) / 100,
             justificacion: d.justificacion || null
           }));
           return {
@@ -1274,7 +1531,7 @@ const METODOS_GET = {
     }, 'conteo', items.slice(0, LIMITE_FILAS_IA));
   },
 
-  'gastos.getAll': async ({ branchId, filtros = {}, onProgress }) => {
+  'gastos.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
     requerirBranchId(branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
 
@@ -1317,6 +1574,10 @@ const METODOS_GET = {
     );
 
     const registros = items.map((g) => ({
+      id: g.id,
+      movimiento_entrada_id: g.movimiento_entrada_id || null,
+      movimiento_acopio_entrada_id: g.movimiento_acopio_entrada_id || null,
+      pedido_acopio_id: g.pedido_acopio_id || null,
       ...(g.codigo ? { codigo: g.codigo } : {}),
       concepto: g.concepto || g.descripcion || g.description || null,
       monto: Number(g.valor ?? g.monto ?? g.total) || 0,
@@ -1327,16 +1588,40 @@ const METODOS_GET = {
       vinculado_pedido_acopio: Boolean(g.pedido_acopio_id)
     }));
 
+    let recortados = registros.slice(0, LIMITE_FILAS_IA);
+    if (incluirDetalle && recortados.length > 0) {
+      recortados = await enriquecerConDetalles(
+        recortados,
+        LIMITE_DETALLE,
+        async (g) => {
+          const [movAlmacen, movAcopio, pedAcopio] = await Promise.all([
+            resumenMovAlmacenPorId(g.movimiento_entrada_id).catch(() => null),
+            resumenMovAcopioPorId(g.movimiento_acopio_entrada_id).catch(() => null),
+            resumenPedidoAcopioPorId(g.pedido_acopio_id).catch(() => null)
+          ]);
+          return {
+            ...(movAlmacen ? { movimiento_almacen_origen: movAlmacen } : {}),
+            ...(movAcopio ? { movimiento_acopio_origen: movAcopio } : {}),
+            ...(pedAcopio ? { pedido_acopio_origen: pedAcopio } : {})
+          };
+        },
+        onProgress,
+        'Obteniendo origen vinculado de pagos'
+      );
+    }
+
+    const registrosLimpios = recortados.map(({ id, movimiento_entrada_id, movimiento_acopio_entrada_id, pedido_acopio_id, ...resto }) => resto);
     const montoTotal = Math.round(registros.reduce((acc, g) => acc + g.monto, 0) * 100) / 100;
     const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
 
     return adjuntarMetaAccion({
       total_coincidencias: registros.length,
-      mostrados: itemsRecortados.length,
+      mostrados: registrosLimpios.length,
+      incluye_detalle: Boolean(incluirDetalle),
       monto_total_coincidencias: montoTotal,
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
-      registros: registros.slice(0, LIMITE_FILAS_IA)
+      registros: registrosLimpios
     }, 'pago', itemsRecortados);
   },
 
@@ -1401,6 +1686,7 @@ const METODOS_GET = {
 
     const registros = items.map((d) => ({
       id: d.id,
+      movimiento_salida_id: d.movimiento_salida_id || null,
       ...(d.codigo ? { codigo: d.codigo } : {}),
       concepto: d.concepto || null,
       monto_total: Number(d.monto_total) || 0,
@@ -1422,10 +1708,14 @@ const METODOS_GET = {
         recortados,
         LIMITE_DETALLE,
         async (deuda) => {
-          const det = await deudas.getPagosParciales(deuda.id);
-          if (!det?.success) return null;
+          const [det, movOrigen] = await Promise.all([
+            deudas.getPagosParciales(deuda.id),
+            resumenMovAlmacenPorId(deuda.movimiento_salida_id).catch(() => null)
+          ]);
+          if (!det?.success && !movOrigen) return null;
           return {
-            pagos_parciales: (det.data || []).map((p) => ({
+            ...(movOrigen ? { movimiento_origen: movOrigen } : {}),
+            pagos_parciales: (det?.data || []).map((p) => ({
               monto: Number(p.monto) || 0,
               fecha: p.fecha || null,
               detalle: p.detalle || null
@@ -1433,11 +1723,11 @@ const METODOS_GET = {
           };
         },
         onProgress,
-        'Obteniendo pagos parciales de deudas'
+        'Obteniendo pagos parciales y movimiento de deudas'
       );
     }
 
-    const registrosLimpios = recortados.map(({ id, ...resto }) => resto);
+    const registrosLimpios = recortados.map(({ id, movimiento_salida_id, ...resto }) => resto);
     return adjuntarMetaAccion({
       total_coincidencias: registros.length,
       mostrados: registrosLimpios.length,

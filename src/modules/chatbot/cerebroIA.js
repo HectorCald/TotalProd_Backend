@@ -195,7 +195,9 @@ const compactarCatalogoParaClasificador = (moduloId = null) => {
       id: mt.id,
       description: mt.description,
       acceptedFilters: mt.acceptedFilters || [],
-      supportsDetail: Boolean(mt.supportsDetail)
+      supportsDetail: Boolean(mt.supportsDetail),
+      ...(moduloEspecifico && mt.detailMethod ? { detailMethod: mt.detailMethod } : {}),
+      ...(moduloEspecifico && mt.returns ? { returns: mt.returns } : {})
     }))
   }));
 };
@@ -296,7 +298,7 @@ REGLAS GENERALES POR MÓDULO:
    - Búsquedas por código o número de comprobante (en movimientos de almacén, pedidos de almacén o cotizaciones): conserva el código o número exacto sin alterarlo, marca "consulta_unica": true, "registro_unico_por_orden": false y omite "fecha" automática. En materia prima (pedidos y movimientos), "search" filtra únicamente por producto.
 4. En "filtros.fecha": omite el campo si el usuario no indica fecha o rango; si menciona fecha, mes, año o rango, envía { "inicio": "YYYY-MM-DD", "fin": "YYYY-MM-DD" }.
 5. Detalle y cardinalidad:
-   - "incluir_detalle": true cuando el método tenga "supportsDetail": true y se necesite información del detalle (conceptos, cantidades totales de ítems, productos, abonos o registros asociados).
+   - "incluir_detalle": true cuando el método tenga "supportsDetail": true y se necesite información del detalle o registros vinculados (productos, recetas, abonos, deudas/pagos/pedidos/movimientos asociados, gastos o registros de producción).
    - "listar_productos": true únicamente cuando "incluir_detalle" sea true y el usuario pregunte por ítems concretos, precios/cantidades puntuales de un producto o pida ver explícitamente el detalle de productos, abonos o registros; false cuando solo pida resumen o detalles generales del comprobante.
    - "consulta_unica": true solo cuando apunta a un único registro específico; false para listas, totales, rankings o conteos.
    - "registro_unico_por_orden": true solo si "consulta_unica" es true y pide el primero, último, mayor o menor según un criterio de orden.
@@ -857,7 +859,7 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
             requestId,
             paso: '3.',
             etiquetaPaso: 'Filtros',
-            maxTokens: 1000,
+            maxTokens: 1200,
             reasoning: { effort: 'low' },
             signal,
             consumoIA,

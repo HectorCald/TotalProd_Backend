@@ -45,8 +45,20 @@ const MODULES_CONTEXT = [
     section: 'PRINCIPAL',
     route: '/ruta-comercial',
     description: 'Planificación, visualización en mapa y seguimiento de rutas comerciales de visitas o entregas a clientes.',
-    filters: [],
-    methods: []
+    filters: [
+      { id: 'search', title: 'Buscar cliente por nombre, teléfono o dirección', type: 'text' },
+      { id: 'is_active', title: 'Estado', type: 'select', options: ['true', 'false'] }
+    ],
+    methods: [
+      {
+        id: 'clients.getAll',
+        name: 'Consultar clientes y ubicaciones de ruta',
+        description: 'Consulta clientes con su ubicación en mapa (coordenadas), dirección, pedidos y deuda pendiente si incluir_detalle=true.',
+        acceptedFilters: ['search', 'is_active'],
+        supportsDetail: true,
+        returns: 'name, phone, description, description_location, location, total_orders, fee_porcentaje, is_active y saldo_pendiente_deuda si incluir_detalle=true'
+      }
+    ]
   },
   {
     id: 'recursos-humanos',
@@ -95,11 +107,11 @@ const MODULES_CONTEXT = [
     methods: [
       {
         id: 'productsAlmacen.getAll',
-        name: 'Consultar inventario de almacén filtrado',
-        description: 'Consulta productos del almacén en SQL aplicando búsqueda, ordenamiento (ej. stock_desc, stock_gt_0) y categoría.',
+        name: 'Consultar inventario y recetas de almacén',
+        description: 'Consulta productos de almacén (stock, precios, código de barras, agrupación, costo y su receta completa con insumos y cantidades) filtrando por nombre de producto, código de barras o ingrediente incluido en receta, ordenamiento o categoría.',
         acceptedFilters: ['search', 'sort_order', 'category_name'],
         supportsDetail: false,
-        returns: 'name, description, codigo_barras, stock, stock_minimo, costo_produccion, grup, categorias, es_asociado, precios [{tipo, valor}], receta [{descripcion, ingredientes}] y totales (stock_total_coincidencias, sin_stock, bajo_stock_minimo)'
+        returns: 'name, description, codigo_barras, stock, stock_minimo, costo_produccion, grup, categorias, es_asociado, precios [{tipo, valor}], receta [{descripcion, ingredientes [{insumo, cantidad, unidad, cantidad_equivalente, stock_actual_insumo}]}] y totales'
       },
       {
         id: 'movimientosAlmacen.getTopProductosVendidos',
@@ -131,11 +143,11 @@ const MODULES_CONTEXT = [
     methods: [
       {
         id: 'productsAcopio.getAll',
-        name: 'Consultar materia prima filtrada',
-        description: 'Consulta insumos de materia prima en SQL aplicando búsqueda, ordenamiento y categoría.',
+        name: 'Consultar inventario y recetas de materia prima',
+        description: 'Consulta materias primas/insumos (stock, stock mínimo, unidad de medida, categoría y su receta/fórmula interna completa con insumos y cantidades) filtrando por nombre del insumo, ingrediente de su receta, ordenamiento o categoría.',
         acceptedFilters: ['search', 'sort_order', 'category_name'],
         supportsDetail: false,
-        returns: 'name, description, stock, stock_minimo, unidad, unidad_codigo, categoria, recetas [{descripcion, ingredientes}]'
+        returns: 'name, description, stock, stock_minimo, unidad, unidad_codigo, categoria, recetas [{descripcion, ingredientes [{insumo, cantidad, unidad, cantidad_equivalente, stock_actual_insumo}]}]'
       }
     ]
   },
@@ -161,11 +173,11 @@ const MODULES_CONTEXT = [
       {
         id: 'movimientosAlmacen.getAll',
         name: 'Consultar movimientos de almacén filtrados',
-        description: 'Consulta movimientos de almacén filtrando por producto contenido, código de comprobante, número de orden, concepto, cliente o proveedor. Con incluir_detalle=true carga también deuda/pedido asociado y cantidad o lista de productos.',
+        description: 'Consulta movimientos de almacén filtrando por producto contenido, código de comprobante, número de orden, concepto, cliente o proveedor. Con incluir_detalle=true carga productos, deuda asociada (saldo/estado), gasto y pedido vinculado.',
         acceptedFilters: ['tipo', 'estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
-        detailMethod: 'movimientosAlmacen.getById (obtiene productos, cantidades, precios, subtotales, concepto, observaciones, descuento, aumento y deudas/pedidos asociados)',
-        returns: 'codigo (ej. MAV/MAE), type, estado, fecha, numero_orden, agrupado, concepto, observaciones, descuento, aumento, porcentaje, total, metodo_pago, tipo_precio, cliente, proveedor, sucursal, responsable y productos si incluir_detalle=true'
+        detailMethod: 'movimientosAlmacen.getById + deudas.getById + gastos.getById (productos, precios, deuda, gasto y pedido asociado)',
+        returns: 'codigo (ej. MAV/MAE), type, estado, fecha, numero_orden, agrupado, concepto, observaciones, descuento, aumento, porcentaje, total, metodo_pago, tipo_precio, cliente, proveedor, sucursal, responsable y productos/deuda/gasto/pedido si incluir_detalle=true'
       },
       {
         id: 'movimientosAlmacen.getTopClientesCompradores',
@@ -202,10 +214,11 @@ const MODULES_CONTEXT = [
       {
         id: 'movimientosAcopio.getAll',
         name: 'Consultar movimientos de materia prima filtrados',
-        description: 'Consulta movimientos de materia prima en SQL filtrando por tipo, estado, fecha y búsqueda ("search" filtra directamente movimientos de ese producto de materia prima). Incluye producto, cantidad, unidad, proveedor, cliente y responsable.',
+        description: 'Consulta movimientos de materia prima filtrando por tipo, estado, fecha y producto ("search" filtra movimientos de ese producto). Con incluir_detalle=true carga gasto vinculado, pedido asociado e ingredientes consumidos si aplicó receta.',
         acceptedFilters: ['tipo', 'estado', 'fecha', 'search', 'sort_order'],
-        supportsDetail: false,
-        returns: 'codigo (ej. MAE/MAS), numero_orden, type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable'
+        supportsDetail: true,
+        detailMethod: 'movimientosAcopio.getById + gastos/pedidos/consumos (gasto vinculado, pedido de acopio e ingredientes consumidos)',
+        returns: 'codigo (ej. MAE/MAS), numero_orden, type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable y detalles vinculados si incluir_detalle=true'
       }
     ]
   },
@@ -229,11 +242,11 @@ const MODULES_CONTEXT = [
       {
         id: 'pedidosAlmacen.getAll',
         name: 'Consultar pedidos de almacén filtrados',
-        description: 'Consulta pedidos de almacén filtrando por producto incluido, código, número de pedido, cliente o sucursal. Con incluir_detalle=true obtiene los productos del pedido.',
+        description: 'Consulta pedidos de almacén filtrando por producto incluido, código, número de pedido, cliente o sucursal. Con incluir_detalle=true obtiene los productos del pedido y sus movimientos de salida/entrada vinculados.',
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
-        detailMethod: 'pedidosAlmacen.getProductos (obtiene los productos, cantidades y precios de cada pedido por ID)',
-        returns: 'codigo, numero_pedido, estado, fecha, fecha_entregado, agrupado, tipo_precio, sucursal, sucursal_destino, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
+        detailMethod: 'pedidosAlmacen.getProductos + getById (productos solicitados y movimientos de salida/entrada vinculados)',
+        returns: 'codigo, numero_pedido, estado, fecha, fecha_entregado, agrupado, tipo_precio, sucursal, sucursal_destino, observaciones, metodo_pago, total, cliente, responsable y productos/movimientos si incluir_detalle=true'
       },
       {
         id: 'pedidosAlmacen.getPedidosAnuales',
@@ -246,10 +259,11 @@ const MODULES_CONTEXT = [
       {
         id: 'pedidosAcopio.getAll',
         name: 'Consultar pedidos de materia prima filtrados',
-        description: 'Consulta pedidos de materia prima en SQL filtrando por estado, fecha y búsqueda. IMPORTANTE: en Pedidos de Materia Prima el filtro "search" busca ÚNICAMENTE por producto (no soporta búsqueda por código).',
+        description: 'Consulta pedidos de materia prima filtrando por estado, fecha y búsqueda por producto ("search" busca por producto). Con incluir_detalle=true obtiene datos de entrega (peso, piezas), proveedor, pagos de compra/transporte y movimiento de ingreso vinculado.',
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
-        supportsDetail: false,
-        returns: 'codigo, numero_pedido, estado, estado_entrega, fecha, fecha_entregado, producto, cantidad, tipo_medida, cantidad_entregada, sucursal, observaciones, responsable'
+        supportsDetail: true,
+        detailMethod: 'pedidosAcopio.getById + gastos.getById + movimientosAcopio.getById (proveedor, pagos de compra/transporte y movimiento de ingreso)',
+        returns: 'codigo, numero_pedido, estado, estado_entrega, fecha, fecha_entregado, producto, cantidad, tipo_medida, cantidad_entregada, sucursal, observaciones, responsable y detalle de entrega/pagos/movimiento si incluir_detalle=true'
       }
     ]
   },
@@ -316,10 +330,11 @@ const MODULES_CONTEXT = [
       {
         id: 'clients.getAll',
         name: 'Consultar clientes filtrados',
-        description: 'Consulta clientes filtrando por nombre/teléfono/descripción, estado activo/inactivo y orden.',
+        description: 'Consulta clientes filtrando por nombre/teléfono/descripción, estado activo/inactivo y orden. Con incluir_detalle=true incluye también el saldo pendiente total de deuda de cada cliente.',
         acceptedFilters: ['search', 'is_active', 'sort_order'],
-        supportsDetail: false,
-        returns: 'name, phone, description, description_location, location, total_orders, fee_porcentaje, is_active, created_at'
+        supportsDetail: true,
+        detailMethod: 'deudas.getSaldoPendienteByCliente (calcula el saldo pendiente total de deudas del cliente)',
+        returns: 'name, phone, description, description_location, location, total_orders, fee_porcentaje, is_active, created_at y saldo_pendiente_deuda si incluir_detalle=true'
       }
     ]
   },
@@ -337,10 +352,11 @@ const MODULES_CONTEXT = [
       {
         id: 'proveedores.getAll',
         name: 'Consultar proveedores filtrados',
-        description: 'Consulta proveedores filtrando por nombre, teléfono o descripción.',
+        description: 'Consulta proveedores filtrando por nombre, teléfono o descripción. Con incluir_detalle=true carga total de compras, cantidad de productos y últimas 5 compras de acopio.',
         acceptedFilters: ['search'],
-        supportsDetail: false,
-        returns: 'name, phone, description, calification, created_at'
+        supportsDetail: true,
+        detailMethod: 'gastos.getTotalByProveedor + proveedores.getCantidadProductosByProveedor + gastos.getUltimasComprasAcopioByProveedor',
+        returns: 'name, phone, description, calification, created_at y compras/productos/fórmula si incluir_detalle=true'
       },
       {
         id: 'gastos.getUltimasComprasAcopioByProveedor',
@@ -369,10 +385,11 @@ const MODULES_CONTEXT = [
       {
         id: 'gastos.getAll',
         name: 'Consultar gastos y pagos filtrados',
-        description: 'Consulta gastos en SQL filtrando por método de pago, proveedor_nombre, fecha y concepto.',
+        description: 'Consulta gastos en SQL filtrando por método de pago, proveedor_nombre, fecha y concepto. Con incluir_detalle=true carga el origen vinculado (movimiento de entrada o pedido de materia prima).',
         acceptedFilters: ['metodo_pago', 'proveedor_nombre', 'fecha', 'search', 'sort_order'],
-        supportsDetail: false,
-        returns: 'concepto, monto, metodo_pago, fecha, proveedor, responsable, vinculado_pedido_acopio y monto_total_coincidencias'
+        supportsDetail: true,
+        detailMethod: 'Resuelve movimiento_entrada, movimiento_acopio_entrada o pedido_acopio asociado',
+        returns: 'concepto, monto, metodo_pago, fecha, proveedor, responsable, vinculado_pedido_acopio, monto_total_coincidencias y origen_vinculado si incluir_detalle=true'
       },
       {
         id: 'gastos.getResumenBalance',
@@ -409,11 +426,11 @@ const MODULES_CONTEXT = [
       {
         id: 'deudas.getAll',
         name: 'Consultar deudas filtradas',
-        description: 'Consulta deudas en SQL filtrando por estado, cliente_nombre, fecha y concepto. Por defecto trae cabecera; usar incluir_detalle=true si el usuario pregunta por abonos, pagos parciales o cuándo/cuánto abonó.',
+        description: 'Consulta deudas en SQL filtrando por estado, cliente_nombre, fecha y concepto. Con incluir_detalle=true obtiene el historial de pagos parciales/abonos y el movimiento de salida asociado si existe.',
         acceptedFilters: ['estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
-        detailMethod: 'deudas.getPagosParciales (obtiene historial de abonos/pagos parciales por ID de deuda)',
-        returns: 'concepto, monto_total, saldo_pendiente, estado, fecha_deuda, fecha_vencimiento, cliente, sucursal_destino, responsable y pagos_parciales si incluir_detalle=true'
+        detailMethod: 'deudas.getPagosParciales + movimientosAlmacen.getById (abonos parciales y movimiento de venta origen)',
+        returns: 'concepto, monto_total, saldo_pendiente, estado, fecha_deuda, fecha_vencimiento, cliente, sucursal_destino, responsable y pagos_parciales/movimiento_origen si incluir_detalle=true'
       },
       {
         id: 'deudas.getSaldoPendienteByCliente',

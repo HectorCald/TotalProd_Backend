@@ -52,7 +52,7 @@ flowchart TD
 - **Cancelación en tiempo real:** `chatbotController` escucha `res.on('close')` (cuando `!res.writableEnded`) y dispara un `AbortController` propagado por `signal` a las llamadas `axios` de OpenRouter en `CerebroIA`, terminando sin emitir errores ni falsas alertas de caída del modelo.
 
 ### 2.2 Control de Cuota y Verificación de Modelo Gratuito (`cerebroIA.js`)
-- **Modelo activo:** `nvidia/nemotron-3-ultra-550b-a55b:free` (temperatura `0.1`, timeout `45s`; `max_tokens: 320` y `reasoning` desactivado en Paso 0; `1000` y `reasoning: { effort: 'low' }` en Paso 1; `2500` y `reasoning` desactivado en Paso 5c; `2800` en Paso 6 con `reasoning` desactivado para respuestas de 1 registro pequeño y `reasoning: { effort: 'low' }` para listas o payloads `> 2000` chars; cuando `registro_unico_por_orden` es `true`, Paso 6 recibe solo `registros[0]` conservando los totales agregados).
+- **Modelo activo:** `nvidia/nemotron-3-ultra-550b-a55b:free` (temperatura `0.1`, timeout `45s`; `max_tokens: 320` y `reasoning` desactivado en Paso 0; `1200` y `reasoning: { effort: 'low' }` en Paso 1; `2500` y `reasoning` desactivado en Paso 5c; `2800` en Paso 6 con `reasoning` desactivado para respuestas de 1 registro pequeño y `reasoning: { effort: 'low' }` para listas o payloads `> 2000` chars; cuando `registro_unico_por_orden` es `true`, Paso 6 recibe solo `registros[0]` conservando los totales agregados).
 - **Cuota diaria (`obtenerCuotaDiaria`):** Límite `LIMITE_DIARIO_DEFECTO = 500` (sobre el techo remoto de la clave OpenRouter mediante `Math.min`). Sincroniza con `GET https://openrouter.ai/api/v1/key` (`free_model_daily_requests`) una vez por día UTC (o cada `5 min` al abrir `GET /cuota`); dentro de `procesarMensaje` no repite peticiones `/key`, leyendo en `0 ms` `baseRemota + llamadasDesdeBase`.
 - **Consumo por respuesta (`consumoIA`):** Cada respuesta registra `{ llamadas, pasos, promptTokens, completionTokens, reasoningTokens, totalTokens }` acumulados en `llamarOpenRouter`.
 - **Protección de costo (`verificarModeloGratuito`):** Consulta `GET https://openrouter.ai/api/v1/models` cada `5 min` (`CACHE_VERIFICACION_MODELO_MS`). Si el modelo desaparece o `pricing.prompt !== 0` / `pricing.completion !== 0`, bloquea todas las consultas en `estadoModelo.bloqueado = true` y envía alerta por correo mediante `EmailService.sendChatbotModelAlert` a `hi.hector20@gmail.com` (con cooldown de `1 hora` por motivo).
@@ -65,7 +65,7 @@ flowchart TD
 ### 2.3 Atajo por Código, Paso 0 y Paso 1
 - **Atajo determinístico (`detectarAtajoCodigoExacto`):** Si el mensaje contiene un código único de Movimientos Almacén, Pedidos Almacén o Cotizaciones sin verbos de comportamiento/mutación ni consulta de deuda/abono, salta Paso 0 y Paso 1 y ejecuta directo la consulta (consumiendo `1` única llamada IA en redacción).
 - **Paso 0 (`construirPromptPreClasificador`):** Llamada ligera con `reasoning` desactivado (`maxTokens: 320`). Incluye personalidad e identidad de **Carlos** para responder directo a `conversacion` (saludos, despedidas, quién es y qué hace en TotalProd), y descarta `comportamiento`, `accion_no_permitida` o `fuera_de_tema` (cálculos o temas ajenos como `4 + 4`), identificando también el `modulo_id` probable cuando es `datos`.
-- **Paso 1 (`construirPromptClasificador`):** Usa `compactarCatalogoParaClasificador(moduloId)` (omitiendo `returns` y descripciones redundantes de filtros) para enviar únicamente el esquema del módulo detectado (con fallback automático al catálogo compacto completo si no hallara un método válido). Genera el JSON estricto:
+- **Paso 1 (`construirPromptClasificador`):** Usa `compactarCatalogoParaClasificador(moduloId)` (incluye `returns` y `detailMethod` cuando está enfocado al módulo detectado, y cae al catálogo compacto completo si no hallara método válido). Genera el JSON estricto:
 ```json
 {
   "modulo_id": "string | null",
@@ -104,27 +104,27 @@ Reglas clave del clasificador:
 
 | `metodo_id` | Fuente / Propósito | `incluirDetalle` | Entidad `_rawMeta` (Link UI) |
 | :--- | :--- | :---: | :--- |
-| `clients.getAll` | Clientes con filtro de estado y búsqueda tolerante | No | `cliente` |
-| `proveedores.getAll` | Proveedores con calificación y búsqueda tolerante | No | `proveedor` |
+| `clients.getAll` | Clientes (también usado desde Ruta Comercial) con estado, ubicación y búsqueda | Deuda total pendiente (`getSaldoPendienteByCliente`) | `cliente` |
+| `proveedores.getAll` | Proveedores con calificación y búsqueda tolerante | Total compras, productos y últimas 5 compras acopio | `proveedor` |
 | `gastos.getUltimasComprasAcopioByProveedor` | Total y últimas 10 compras de acopio de un proveedor | No | — |
-| `personal.getAll` | Empleados, cargo, sucursal, permisos y módulos asignados | No | `personal` |
-| `productsAlmacen.getAll` | Stock, precios y recetas de almacén (+ sugerencias raíz corta) | No | `producto_almacen` |
-| `productsAcopio.getAll` | Stock, unidad, categoría y recetas de materia prima | No | `producto_acopio` |
-| `movimientosAlmacen.getAll` | Ventas/ingresos de almacén (incluye `codigo`, `numero_orden`, `cliente`) | Productos | `movimiento_almacen` |
+| `personal.getAll` | Empleados, cargo, sucursal, superior inmediato (organigrama), permisos y módulos asignados | No | `personal` |
+| `productsAlmacen.getAll` | Stock, precios, código de barras y recetas completas (`cantidad_equivalente` + stock insumo) | No (siempre incluido) | `producto_almacen` |
+| `productsAcopio.getAll` | Stock, unidad, categoría y recetas internas completas de materia prima | No (siempre incluido) | `producto_acopio` |
+| `movimientosAlmacen.getAll` | Ventas/ingresos de almacén (incluye `codigo`, `numero_orden`, `cliente`) | Productos + deuda, gasto y pedidos vinculados | `movimiento_almacen` |
 | `movimientosAlmacen.getTopClientesCompradores` | Top 10 clientes compradores por fecha/estado | No | — |
 | `movimientosAlmacen.getTopProductosVendidos` | Top 10 productos más vendidos | No | — |
 | `movimientosAlmacen.getVentasAnuales` | Resumen anual de ventas | No | — |
 | `movimientosAlmacen.getResumenBalance` | Totales de ventas por método de pago en rango de fechas | No | — |
-| `movimientosAcopio.getAll` | Entradas y salidas de materia prima | No | `movimiento_acopio` |
-| `pedidosAlmacen.getAll` | Pedidos de almacén (calcula `destino` según `branchId`) | Productos | `pedido_almacen` |
+| `movimientosAcopio.getAll` | Entradas y salidas de materia prima | Gasto, pedido y consumos de receta vinculados | `movimiento_acopio` |
+| `pedidosAlmacen.getAll` | Pedidos de almacén (calcula `destino` según `branchId`) | Productos + movimientos de salida/entrada vinculados | `pedido_almacen` |
 | `pedidosAlmacen.getPedidosAnuales` | Resumen anual de pedidos | No | — |
-| `pedidosAcopio.getAll` | Pedidos de materia prima | No | `pedido_acopio` |
+| `pedidosAcopio.getAll` | Pedidos de materia prima | Pagos compra/transporte y entrada vinculada | `pedido_acopio` |
 | `cotizaciones.getAll` | Cotizaciones con filtro opcional de cliente | Productos | `cotizacion` |
-| `conteos.getAll` | Conteos físicos de almacén o acopio | Detalles | `conteo` |
-| `gastos.getAll` | Gastos y pagos (con filtro de método y proveedor) | No | `pago` |
+| `conteos.getAll` | Conteos físicos de almacén o acopio | Detalles (`sistema`, `fisico`, `diferencia`) | `conteo` |
+| `gastos.getAll` | Gastos y pagos (con filtro de método y proveedor) | Origen vinculado (mov. almacén/acopio o pedido acopio) | `pago` |
 | `gastos.getResumenBalance` | Resumen de gastos por método de pago | No | — |
 | `gastos.getGastosAnuales` | Resumen anual de gastos | No | — |
-| `deudas.getAll` | Deudas de clientes/sucursales y saldo pendiente | Pagos parciales | `deuda` |
+| `deudas.getAll` | Deudas de clientes/sucursales y saldo pendiente | Pagos parciales + movimiento origen vinculado | `deuda` |
 | `deudas.getSaldoPendienteByCliente` | Saldo pendiente total acumulado de un cliente | No | — |
 | `deudas.getResumenBalance` | Total saldo pendiente en rango de fechas | No | — |
 | `balance.resumenGeneral` | Agregado paralelo de ventas, gastos y deudas | No | — |
