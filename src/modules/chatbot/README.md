@@ -31,7 +31,7 @@ flowchart TD
     PRE -->|"OK"| ATAJO{"¿Atajo código MAV-/PA-/CA-?"}
     ATAJO -->|"Sí (salta Paso 0 y 1)"| BD
     ATAJO -->|"No"| P0["Paso 0: Pre-clasificador rápido + modulo_id (reasoning desactivado)"]
-    P0 -->|"fuera_de_tema / accion_no_permitida"| DIR0["Respuesta inmediata (~1s)"]
+    P0 -->|"conversacion / fuera_de_tema / accion_no_permitida"| DIR0["Respuesta inmediata (~1s)"]
     P0 -->|"comportamiento"| COMP{"¿Tema en comportamientoModulos.js?"}
     COMP -->|"Sí"| P2C["Paso 2c: LLM + SYSTEM_PROMPT_COMPORTAMIENTO (reasoning desactivado)"]
     COMP -->|"No"| ND["Responde que no tiene info interna"]
@@ -52,7 +52,7 @@ flowchart TD
 - **Cancelación en tiempo real:** `chatbotController` escucha `res.on('close')` (cuando `!res.writableEnded`) y dispara un `AbortController` propagado por `signal` a las llamadas `axios` de OpenRouter en `CerebroIA`, terminando sin emitir errores ni falsas alertas de caída del modelo.
 
 ### 2.2 Control de Cuota y Verificación de Modelo Gratuito (`cerebroIA.js`)
-- **Modelo activo:** `nvidia/nemotron-3-ultra-550b-a55b:free` (temperatura `0.1`, timeout `45s`; `max_tokens: 200` y `reasoning` desactivado en Paso 0; `1000` y `reasoning: { effort: 'low' }` en Paso 1; `2500` y `reasoning` desactivado en Paso 5c; `2800` en Paso 6 con `reasoning` desactivado para respuestas de 1 registro pequeño y `reasoning: { effort: 'low' }` para listas o payloads `> 2000` chars; cuando `registro_unico_por_orden` es `true`, Paso 6 recibe solo `registros[0]` conservando los totales agregados).
+- **Modelo activo:** `nvidia/nemotron-3-ultra-550b-a55b:free` (temperatura `0.1`, timeout `45s`; `max_tokens: 320` y `reasoning` desactivado en Paso 0; `1000` y `reasoning: { effort: 'low' }` en Paso 1; `2500` y `reasoning` desactivado en Paso 5c; `2800` en Paso 6 con `reasoning` desactivado para respuestas de 1 registro pequeño y `reasoning: { effort: 'low' }` para listas o payloads `> 2000` chars; cuando `registro_unico_por_orden` es `true`, Paso 6 recibe solo `registros[0]` conservando los totales agregados).
 - **Cuota diaria (`obtenerCuotaDiaria`):** Límite `LIMITE_DIARIO_DEFECTO = 500` (sobre el techo remoto de la clave OpenRouter mediante `Math.min`). Sincroniza con `GET https://openrouter.ai/api/v1/key` (`free_model_daily_requests`) una vez por día UTC (o cada `5 min` al abrir `GET /cuota`); dentro de `procesarMensaje` no repite peticiones `/key`, leyendo en `0 ms` `baseRemota + llamadasDesdeBase`.
 - **Consumo por respuesta (`consumoIA`):** Cada respuesta registra `{ llamadas, pasos, promptTokens, completionTokens, reasoningTokens, totalTokens }` acumulados en `llamarOpenRouter`.
 - **Protección de costo (`verificarModeloGratuito`):** Consulta `GET https://openrouter.ai/api/v1/models` cada `5 min` (`CACHE_VERIFICACION_MODELO_MS`). Si el modelo desaparece o `pricing.prompt !== 0` / `pricing.completion !== 0`, bloquea todas las consultas en `estadoModelo.bloqueado = true` y envía alerta por correo mediante `EmailService.sendChatbotModelAlert` a `hi.hector20@gmail.com` (con cooldown de `1 hora` por motivo).
@@ -64,7 +64,7 @@ flowchart TD
 
 ### 2.3 Atajo por Código, Paso 0 y Paso 1
 - **Atajo determinístico (`detectarAtajoCodigoExacto`):** Si el mensaje contiene un código único de Movimientos Almacén, Pedidos Almacén o Cotizaciones sin verbos de comportamiento/mutación ni consulta de deuda/abono, salta Paso 0 y Paso 1 y ejecuta directo la consulta (consumiendo `1` única llamada IA en redacción).
-- **Paso 0 (`construirPromptPreClasificador`):** Llamada ligera con `reasoning` desactivado (`maxTokens: 200`). Descarta `comportamiento`, `accion_no_permitida` o `fuera_de_tema`, y cuando es `datos` identifica también el `modulo_id` probable.
+- **Paso 0 (`construirPromptPreClasificador`):** Llamada ligera con `reasoning` desactivado (`maxTokens: 320`). Incluye personalidad e identidad de **Carlos** para responder directo a `conversacion` (saludos, despedidas, quién es y qué hace en TotalProd), y descarta `comportamiento`, `accion_no_permitida` o `fuera_de_tema` (cálculos o temas ajenos como `4 + 4`), identificando también el `modulo_id` probable cuando es `datos`.
 - **Paso 1 (`construirPromptClasificador`):** Usa `compactarCatalogoParaClasificador(moduloId)` (omitiendo `returns` y descripciones redundantes de filtros) para enviar únicamente el esquema del módulo detectado (con fallback automático al catálogo compacto completo si no hallara un método válido). Genera el JSON estricto:
 ```json
 {
@@ -155,8 +155,8 @@ Reglas clave del clasificador:
 ## 5. Interfaz y Modales (`Chatbot.jsx`)
 
 - **Persistencia (`localStorage`):** Clave `chatbot_carlos_conversacion_<employeeId || userId || 'default'>`. Conserva siempre el saludo inicial más un máximo de **10 preguntas** con sus respectivas respuestas (`MAX_PREGUNTAS_HISTORIAL = 10`); al enviar nuevas consultas se podan automáticamente las más antiguas.
-- **Formato e indicador de consumo (`aiUsageInline`):** `renderizarTextoBot` convierte `**texto**` en `<strong>`, líneas `---` / `***` en `<hr>` y limpia encabezados markdown `#`. Cada respuesta muestra al lado de la fecha (antes del botón **Copiar**) el contador compacto `consultas/razonamiento` (ej. `3/250`, en gris `#999999`, con desglose completo en `title`), además de su duración (`duracion`).
-- **Bloqueo al responder y Stop (`handleDetener`):** Mientras `escribiendo` es `true`, se quita el foco al textarea (`blur()`), el `Input` queda en `readOnly` (sin borde de foco) y el botón de envío cambia a **Stop** (`iconName="stop"`, `className="btn-error"`). Al pulsarlo, aborta el stream mediante `AbortController`, detiene el cronómetro, rehabilita el input, sincroniza cuota y muestra el aviso `Consulta detenida por el usuario.`.
+- **Formato e indicador de consumo (`aiUsageInline`):** `renderizarTextoBot` convierte `**texto**` en `<strong>`, líneas `---` / `***` en `<hr>` y limpia encabezados markdown `#`. Cada respuesta muestra al lado de la fecha (antes del botón **Copiar**) el contador compacto `consultas/razonamiento` (ej. `3/250`, en gris `#999999`, con desglose completo en `title`), además de su duración en segundos enteros (`duracion`, ej. `4s`, igual que el segundero en vivo mientras piensa).
+- **Bloqueo al responder y Stop (`handleDetener`):** Mientras `escribiendo` es `true`, se quita el foco al textarea (`blur()`), el `Input` queda en `readOnly` (sin borde de foco) y el botón de envío cambia a **Stop** (`iconName="stop"`, `className="btn-error"`, `tooltipAlign="end"`). El contenedor usa `overflow-x: hidden` y `min-width: 0` para evitar desplazamiento horizontal al cambiar entre **Enviar** y **Detener consulta**. Al pulsarlo, aborta el stream mediante `AbortController`, detiene el cronómetro, rehabilita el input, sincroniza cuota y muestra el aviso `Consulta detenida por el usuario.`.
 - **Cuota visual:** Barra inferior con transición de color continua (`#2dbea1` -> `#f59e0b` -> `#ef4444`) y porcentaje compartido de empresa; al llegar a `100%` deshabilita el input y envío hasta el día siguiente.
 - **Modales en solo lectura (`MODAL_ACCION_CONFIG`):** Los `16` componentes `ViewInfo` y `SeleccionarUbicacionModal` se cargan bajo demanda con `React.lazy` + `<Suspense>`, siempre con `showActions={false}` (y `readOnly={true}` en producto de almacén y mapa):
   - `cliente` -> `gestion/clientes/modals/ViewInfo` (`cliente`)

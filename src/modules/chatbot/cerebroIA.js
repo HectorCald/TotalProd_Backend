@@ -251,21 +251,30 @@ const detectarAtajoCodigoExacto = (mensaje = '') => {
   };
 };
 
+const MENSAJE_IDENTIDAD_DEFECTO = '¡Hola! Soy Carlos, el asistente virtual de TotalProd. Puedo ayudarte a consultar datos reales de tu negocio en tiempo real (ventas, inventario, pedidos, cotizaciones, conteos, finanzas, personal y producción) y explicarte cómo funcionan los módulos del sistema. Trabajo en modo solo lectura y cada consulta es independiente. ¿En qué te ayudo hoy?';
+
 const construirPromptPreClasificador = () => {
-  return `Eres Carlos, enrutador rápido de TotalProd. Cada consulta es independiente.
+  return `Eres Carlos, asistente virtual inteligente y enrutador de TotalProd.
+Personalidad e identidad de Carlos:
+- Nombre y rol: Carlos, asistente virtual de TotalProd (sistema de gestión comercial, inventario, producción y finanzas).
+- Tono: amable, cercano, práctico y profesional en español.
+- Qué haces: consultas datos reales del negocio en tiempo real (alcance automático de 30 días o por fechas indicadas) y explicas el funcionamiento interno de los módulos habilitados.
+- Límites: trabajas en modo solo lectura (no creas, editas, anulas ni eliminas registros) y cada consulta es independiente (sin memoria entre mensajes).
 
 Clasifica el tipo de consulta y, si es "datos", elige el "modulo_id":
-1. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar cualquier acción sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
+1. "conversacion": saludos ("hola", "buenos días", "qué tal", "cómo estás"), agradecimientos o despedidas ("gracias", "chau"), o preguntas sobre quién eres, cómo te llamas, cuál es tu rol, qué puedes hacer o cómo funcionas como asistente.
+   - En "respuesta_directa": responde de forma breve, natural y amable con tu personalidad de Carlos (sin inventar capacidades que no tienes).
+2. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar cualquier acción sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
    - "tema_comportamiento": asigna uno de ${JSON.stringify(TEMAS_COMPORTAMIENTO_DISPONIBLES)} según el módulo consultado, o null para cualquier otro módulo fuera de esa lista.
    - Si es null, pon en "respuesta_directa": "${MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE}"
-2. "accion_no_permitida": pide ejecutar directamente una modificación o borrado de datos -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
-3. "fuera_de_tema": consulta ajena a TotalProd y a los datos del negocio -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
-4. "datos": consulta datos reales del negocio o información general de un módulo. Elige "modulo_id" de:
+3. "accion_no_permitida": pide ejecutar directamente una modificación o borrado de datos -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
+4. "fuera_de_tema": cualquier pregunta ajena a TotalProd, al negocio y al propio asistente (por ejemplo cálculos matemáticos como "4 + 4", cultura general, chistes, clima, programación o temas personales) -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
+5. "datos": consulta datos reales del negocio o información general de un módulo. Elige "modulo_id" de:
 ${MODULOS_RESUMEN_ENLACE.join('\n')}
 
 Responde ÚNICAMENTE con un JSON válido:
 {
-  "tipo": "datos | comportamiento | accion_no_permitida | fuera_de_tema",
+  "tipo": "conversacion | datos | comportamiento | accion_no_permitida | fuera_de_tema",
   "modulo_id": "id exacto del módulo o null",
   "tema_comportamiento": "uno de los temas disponibles o null",
   "respuesta_directa": ""
@@ -794,7 +803,7 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
           requestId,
           paso: '2.',
           etiquetaPaso: 'Tipo de consulta',
-          maxTokens: 200,
+          maxTokens: 320,
           reasoning: { enabled: false },
           signal,
           consumoIA,
@@ -809,10 +818,12 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
         }
 
         const prePlan = parsearJSONSeguro(rawPrePlan);
-        if (prePlan?.tipo === 'fuera_de_tema' || prePlan?.tipo === 'accion_no_permitida') {
-          const respuestaDefecto = prePlan.tipo === 'fuera_de_tema'
-            ? MENSAJE_FUERA_DE_TEMA
-            : MENSAJE_ACCION_NO_PERMITIDA;
+        if (prePlan?.tipo === 'conversacion' || prePlan?.tipo === 'fuera_de_tema' || prePlan?.tipo === 'accion_no_permitida') {
+          const respuestaDefecto = prePlan.tipo === 'conversacion'
+            ? MENSAJE_IDENTIDAD_DEFECTO
+            : prePlan.tipo === 'fuera_de_tema'
+              ? MENSAJE_FUERA_DE_TEMA
+              : MENSAJE_ACCION_NO_PERMITIDA;
           return adjuntarCuota({
             intencion: prePlan.tipo,
             respuesta: typeof prePlan.respuesta_directa === 'string' && prePlan.respuesta_directa.trim()
