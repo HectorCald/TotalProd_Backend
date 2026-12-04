@@ -1,5 +1,15 @@
 const { supabase } = require('../../../config/supabase');
 const { aplicarFiltroFecha, calcularResumenAnualPorMes } = require('../../../utils/fechaRangeHelper');
+const { buildSearchWildcard } = require('../../../utils/searchHelper');
+const {
+  buildOrIlikePattern,
+  isPositiveIntegerSearch,
+  getEmpresaContextBySucuId,
+  findMatchingProductIds,
+  findMatchingBranchScopedIds,
+  addIdInFilter,
+  fetchUnionSearch
+} = require('../../../utils/almacenSearchHelper');
 
 class pedidosAlmacen {
 
@@ -12,6 +22,7 @@ class pedidosAlmacen {
       }
 
       const offset = (page - 1) * limit;
+      const searchTerm = typeof searchQuery === 'string' ? searchQuery.trim() : '';
 
       // Configurar ordenamiento
       let orderBy = 'fecha';
@@ -39,31 +50,25 @@ class pedidosAlmacen {
           ascending = false;
       }
 
-      // OPTIMIZACIÓN: Obtener pedidos sin detalles primero (más rápido)
-      let query = supabase
-        .from('pedidos_almacen')
-        .select(`
-          *,
-          sucursal:sucursal_id (
-            id,
-            name
-          ),
-          sucursal_destino:sucursal_destino_id (
-            id,
-            name
-          ),
-          cliente:cliente_id (
-            id,
-            name
-          ),
-          precio:prices_types (
-            id,
-            name
-          )
-        `)
-        .or(`sucursal_id.eq.${sucuId},sucursal_destino_id.eq.${sucuId}`)
-        .order(orderBy, { ascending: ascending })
-        .range(offset, offset + limit - 1);
+      const selectFields = `
+        *,
+        sucursal:sucursal_id (
+          id,
+          name
+        ),
+        sucursal_destino:sucursal_destino_id (
+          id,
+          name
+        ),
+        cliente:cliente_id (
+          id,
+          name
+        ),
+        precio:prices_types (
+          id,
+          name
+        )
+      `;
 
       let normalizedResponsableId = null;
       if (responsableId && responsableId !== 'null' && responsableId !== 'undefined') {
@@ -71,68 +76,108 @@ class pedidosAlmacen {
         normalizedResponsableId = String(responsableId);
       }
 
-      // Si hay búsqueda, primero obtener IDs de productos por nombre, luego IDs de pedidos por detalle
-      let pedidosIdsFiltrados = null;
-      if (searchQuery && searchQuery.trim() !== '') {
-        const term = `%${searchQuery}%`;
-        // 1) Productos por nombre
-        const { data: productosMatch, error: prodErr } = await supabase
-          .from('products_almacen')
-          .select('id, name')
-          .ilike('name', term);
-        if (!prodErr) {
-          const productIds = (productosMatch || []).map(p => p.id);
-          if (productIds.length > 0) {
-            // 2) Detalle por producto
-            const { data: detalleMatch, error: detErr } = await supabase
-              .from('pedido_almacen_detalle')
-              .select('pedido_almacen_id')
-              .in('producto_almacen_id', productIds);
-            if (!detErr) {
-              pedidosIdsFiltrados = Array.from(new Set((detalleMatch || []).map(d => d.pedido_almacen_id)));
-            }
-          } else {
-            pedidosIdsFiltrados = [];
-          }
+      const applyBaseFilters = (baseQuery) => {
+        let q = baseQuery.or(`sucursal_id.eq.${sucuId},sucursal_destino_id.eq.${sucuId}`);
+
+        if (estado && estado.trim() !== '') {
+          q = q.eq('estado', estado);
         }
-      }
 
-      // Aplicar filtro de estado si se proporciona
-      if (estado && estado.trim() !== '') {
-        query = query.eq('estado', estado);
-      }
+        if (normalizedResponsableId) {
+          q = q.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
+        }
 
-      // Filtrar por solicitante (user_id o personal_id)
-      if (normalizedResponsableId) {
-        // El responsableId puede ser user_id o personal_id, intentamos ambos
-        query = query.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
-      }
+        return aplicarFiltroFecha(q, 'fecha', filtroFecha);
+      };
 
-      // Aplicar filtro de fecha si se proporciona (incluyendo el día completo en zona horaria local)
-      query = aplicarFiltroFecha(query, 'fecha', filtroFecha);
+      let pedidos = [];
+      let totalCount = 0;
+      let hasNextPage = false;
 
-      // Si hay IDs encontrados, filtrar por esos IDs; si hay búsqueda y no hay IDs, devolver vacío
-      if (Array.isArray(pedidosIdsFiltrados) && pedidosIdsFiltrados.length > 0) {
-        query = query.in('id', pedidosIdsFiltrados);
-      } else if (searchQuery && searchQuery.trim() !== '') {
-        // Si hay búsqueda pero no se encontraron productos, devolver array vacío
-        return {
-          success: true,
-          message: 'Pedidos obtenidos exitosamente',
-          data: [],
-          pagination: {
-            currentPage: page,
-            totalPages: 0,
-            totalItems: 0,
-            hasNextPage: false
-          }
-        };
-      }
+      if (searchTerm) {
+        const { empresaId, branchIds } = await getEmpresaContextBySucuId(supabase, sucuId);
+        const branchWildcard = buildSearchWildcard(searchTerm) || searchTerm;
+        const [productIds, clienteMatches, branchesResult] = await Promise.all([
+          findMatchingProductIds(supabase, searchTerm),
+          findMatchingBranchScopedIds(supabase, 'clients', searchTerm, branchIds),
+          empresaId
+            ? supabase.from('branches').select('id').eq('empresa_id', empresaId).ilike('name', `%${branchWildcard}%`)
+            : Promise.resolve({ data: [] })
+        ]);
 
-      const { data: pedidos, error } = await query;
+        const sucursalMatches = (branchesResult?.data || []).map(b => b.id);
+        const pattern = buildOrIlikePattern(searchTerm);
+        const wildcardPattern = buildOrIlikePattern(searchTerm, { wildcard: true });
+        const orFilters = [];
+        const extraInFilters = [];
 
-      if (error) {
-        throw new Error(`Error al obtener pedidos: ${error.message}`);
+        if (isPositiveIntegerSearch(searchTerm)) {
+          orFilters.push(`numero_pedido.eq.${Number(searchTerm)}`);
+        }
+
+        orFilters.push(
+          `codigo.ilike.${pattern}`,
+          `observaciones.ilike.${wildcardPattern}`
+        );
+
+        addIdInFilter(orFilters, extraInFilters, 'cliente_id', clienteMatches);
+        addIdInFilter(orFilters, extraInFilters, 'sucursal_id', sucursalMatches);
+        addIdInFilter(orFilters, extraInFilters, 'sucursal_destino_id', sucursalMatches);
+
+        const searchResult = await fetchUnionSearch({
+          supabase,
+          table: 'pedidos_almacen',
+          selectString: selectFields,
+          detailRelation: {
+            table: 'pedido_almacen_detalle',
+            column: 'producto_almacen_id'
+          },
+          applyBaseFilters,
+          orderBy,
+          ascending,
+          page,
+          limit,
+          orFilters,
+          extraInFilters,
+          productIds
+        });
+
+        if (searchResult.error) {
+          throw new Error(`Error al obtener pedidos: ${searchResult.error.message}`);
+        }
+
+        pedidos = searchResult.data;
+        totalCount = searchResult.total;
+        hasNextPage = searchResult.hasNextPage;
+      } else {
+        const query = applyBaseFilters(
+          supabase
+            .from('pedidos_almacen')
+            .select(selectFields)
+        )
+          .order(orderBy, { ascending })
+          .order('id', { ascending: false })
+          .range(offset, offset + limit - 1);
+
+        const countQuery = applyBaseFilters(
+          supabase
+            .from('pedidos_almacen')
+            .select('*', { count: 'estimated', head: true })
+        );
+
+        const [{ data, error }, { count, error: countError }] = await Promise.all([query, countQuery]);
+
+        if (error) {
+          throw new Error(`Error al obtener pedidos: ${error.message}`);
+        }
+
+        if (countError) {
+          throw new Error(`Error al contar pedidos: ${countError.message}`);
+        }
+
+        pedidos = data || [];
+        totalCount = count || 0;
+        hasNextPage = page < Math.ceil(totalCount / limit);
       }
 
       // Si no hay pedidos, retornar array vacío
@@ -143,8 +188,8 @@ class pedidosAlmacen {
           data: [],
           pagination: {
             currentPage: page,
-            totalPages: 0,
-            totalItems: 0,
+            totalPages: Math.ceil(totalCount / limit),
+            totalItems: totalCount,
             hasNextPage: false
           }
         };
@@ -220,39 +265,15 @@ class pedidosAlmacen {
         };
       });
 
-      // Obtener el total de pedidos para la paginación
-      let countQuery = supabase
-        .from('pedidos_almacen')
-        .select('*', { count: 'estimated', head: true })
-        .or(`sucursal_id.eq.${sucuId},sucursal_destino_id.eq.${sucuId}`);
-
-      if (estado && estado.trim() !== '') {
-        countQuery = countQuery.eq('estado', estado);
-      }
-
-      // Filtrar por solicitante (user_id o personal_id) en el conteo también
-      if (normalizedResponsableId) {
-        countQuery = countQuery.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
-      }
-
-      // Aplicar filtro de fecha en el conteo también (incluyendo el día completo en zona horaria local)
-      countQuery = aplicarFiltroFecha(countQuery, 'fecha', filtroFecha);
-
-      const { count, error: countError } = await countQuery;
-
-      if (countError) {
-        throw new Error(`Error al contar pedidos: ${countError.message}`);
-      }
-
       return {
         success: true,
         message: 'Pedidos obtenidos exitosamente',
         data: pedidosConNombres,
         pagination: {
           currentPage: page,
-          totalPages: Math.ceil(count / limit),
-          totalItems: count,
-          hasNextPage: page < Math.ceil(count / limit)
+          totalPages: Math.ceil(totalCount / limit),
+          totalItems: totalCount,
+          hasNextPage
         }
       };
 

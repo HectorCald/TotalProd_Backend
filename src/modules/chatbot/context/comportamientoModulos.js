@@ -383,6 +383,392 @@ const COMPORTAMIENTO_MODULOS = {
         }
       }
     }
+  },
+
+  Cotizaciones: {
+    modulo: 'Cotizaciones',
+    descripcion_general:
+      'Permite armar proformas o presupuestos de productos terminados de Almacén para clientes, controlar su aprobación y convertirlas posteriormente en una venta o marcarlas como completadas sin afectar el stock ni las finanzas hasta concretar la venta.',
+    ciclo_estados: ['Pendiente', 'Aprobada', 'Completado'],
+    reglas_generales: [
+      'A diferencia de una venta directa, al armar la canasta de cotización NO existe límite por stock disponible: se pueden cotizar cantidades mayores al stock actual o productos sin stock.',
+      'Mientras se arma una nueva cotización, la canasta conserva su borrador automáticamente con productos, cantidades y precios personalizados hasta confirmarla o vaciarla.',
+      'Crear, aprobar, anular aprobación, completar o anular completado una cotización NO descuenta ni reserva stock en Almacén y NO registra ventas, deudas ni pagos.',
+      'No existe una opción de edición directa sobre una cotización ya emitida; para modificarla se debe usar Copiar (y si la anterior sigue Pendiente, puede eliminarse).'
+    ],
+    acciones: {
+      crear_o_emitir_cotizacion: {
+        donde: 'Almacén en modo Cotizar o botón Nueva Cotización en el módulo Cotizaciones.',
+        que_hace:
+          'Permite armar una canasta eligiendo productos, cantidades (sin tope de stock), tipo de precio, modalidad (Por Unidad o Por Grupo) y permitiendo editar manualmente el precio unitario o de grupo de cada producto. Al confirmar solicita obligatoriamente fecha de registro, cliente, método de pago y fecha de vencimiento (por defecto un mes después), además de descuento o aumento opcional en monto fijo (Bs.) o porcentaje (%).',
+        regla_descuento_cliente:
+          'Si el cliente seleccionado tiene un porcentaje de descuento o comisión configurado en su ficha, al elegirlo se autocompleta automáticamente ese porcentaje en el campo Descuento.',
+        estado_resultante: 'Pendiente (asigna un número correlativo de cotización para la sucursal y un código único).',
+        efecto_inventario: 'Ninguno: no reserva ni descuenta stock.',
+        efecto_finanzas: 'Ninguno: no crea movimientos, cobros, deudas ni suma órdenes al cliente.'
+      },
+      aprobar_cotizacion: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Pendiente.',
+        que_hace: 'Cambia la cotización a estado Aprobada para habilitar su conversión a venta o cierre.',
+        estado_resultante: 'Aprobada.',
+        efecto_inventario: 'Ninguno.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      anular_aprobacion: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Aprobada.',
+        que_hace: 'Revierte la aprobación y devuelve la cotización a estado Pendiente.',
+        estado_resultante: 'Pendiente.',
+        efecto_inventario: 'Ninguno.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      realizar_venta_desde_cotizacion: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Aprobada.',
+        que_hace:
+          'Abre Almacén en modo Venta desde Cotización precargando productos, cantidades, modalidad (grupos o unidades), tipo de precio, cliente, método de pago y descuentos o aumentos de la cotización. Al precargar y confirmar, las cantidades se ajustan y limitan automáticamente al stock disponible real actual de la sucursal.',
+        estado_cotizacion:
+          'Realizar la venta crea el movimiento de salida normal, pero NO cambia automáticamente el estado de la cotización (sigue Aprobada hasta que el usuario decida marcarla manualmente como Completado).',
+        efecto_inventario: 'Descuenta del stock de la sucursal las cantidades finalmente confirmadas en la venta.',
+        efecto_finanzas:
+          'Registra la venta/salida con su método de pago (generando deuda si es a crédito con cliente y sumando 1 al total de órdenes del cliente).'
+      },
+      completar_cotizacion: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Aprobada.',
+        que_hace: 'Marca manualmente la cotización como finalizada.',
+        estado_resultante: 'Completado.',
+        efecto_inventario: 'Ninguno: por sí sola no crea una salida ni descuenta productos (si hubo venta previa, el stock ya se descontó allí).',
+        efecto_finanzas: 'Ninguno adicional.'
+      },
+      anular_completado: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Completado.',
+        que_hace: 'Devuelve la cotización de estado Completado a estado Aprobada.',
+        estado_resultante: 'Aprobada.',
+        efecto_inventario: 'Ninguno: no revierte ni elimina ninguna venta que se haya realizado por separado.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      copiar_cotizacion: {
+        cuando: 'Disponible en cualquier estado de la cotización.',
+        que_hace:
+          'Abre Almacén en modo Cotizar precargando los productos, cantidades (sin límite de stock), modalidad, tipo de precio, cliente, descuentos o aumentos, método de pago y fecha para emitir una nueva cotización sin alterar la original.'
+      },
+      eliminar_cotizacion: {
+        cuando: 'Disponible únicamente cuando la cotización está en estado Pendiente.',
+        que_hace: 'Elimina definitivamente la cotización y su detalle de productos cotizados.',
+        efecto_inventario: 'Ninguno.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      otras_opciones_detalle: [
+        'Ver Artículos: muestra los productos cotizados, cantidades, modalidad y precios.',
+        'Descargar: genera el comprobante de la cotización con detalle de productos, fechas, cliente y cálculos financieros.',
+        'Copiar código: copia el código único de la cotización.'
+      ]
+    }
+  },
+
+  Conteos: {
+    modulo: 'Conteos (Arqueos de Inventario)',
+    descripcion_general:
+      'Permite realizar conteos físicos o arqueos periódicos de inventario en Almacén General o Materia Prima para comparar el stock del sistema contra el físico real y, opcionalmente, reemplazar las existencias del sistema con lo contado.',
+    tipos_conteo: ['Almacén General', 'Materia Prima'],
+    reglas_generales: [
+      'Al abrir Nuevo Conteo, si la empresa es únicamente de ventas pasa directo a Almacén General; de lo contrario permite elegir entre Almacén General y Materia Prima.',
+      'Solo se guardan en el detalle del conteo los productos cuyo stock en sistema o físico contado sea mayor a 0.',
+      'Si un producto queda con el campo físico vacío al guardar, el sistema asume que su físico equivale al stock actual del sistema (sin diferencia).',
+      'Guardar un conteo NO modifica el stock real por sí solo ni crea movimientos ni registros financieros; solo guarda la fotografía comparativa (sistema vs físico).',
+      'No existe una opción de editar un conteo después de guardarlo; para volver a auditar se crea un nuevo conteo.'
+    ],
+    acciones: {
+      crear_o_registrar_conteo: {
+        donde: 'Módulo Conteos → botón Nuevo Conteo (eligiendo Almacén General o Materia Prima).',
+        que_hace:
+          'Lista todos los productos del inventario seleccionado con su stock actual, permite filtrar por categoría y guarda un borrador automático mientras se cargan cantidades. En Almacén General permite contar Por Unidades (enteros) o Por Grupos (entero = grupos y decimal = unidades sueltas adicionales). En Materia Prima admite decimales y un campo de observaciones/justificación por insumo. Al digitar muestra si cuadra, sobra o falta.',
+        efecto_inventario: 'Ninguno al guardar: el stock del inventario no cambia hasta que se ejecute explícitamente Reemplazar Stock.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      ver_articulos_y_diferencias: {
+        donde: 'Detalle del conteo → botón Ver Artículos.',
+        que_hace:
+          'Muestra producto, stock del Sistema, stock Físico y Diferencia (además de Observaciones en Materia Prima), con búsqueda, orden alfabético y filtro visual por diferencia: Gris (0), Verde (sobrante), Naranja (faltante menor o igual a 1, solo en Materia Prima) y Rojo (faltante).'
+      },
+      reemplazar_stock: {
+        donde: 'Detalle del conteo → menú de opciones → Reemplazar Stock (el personal empleado requiere permiso de reemplazo).',
+        que_hace:
+          'Toma las cantidades físicas registradas en ese conteo y sobreescribe con ellas el stock actual de esos productos en la sucursal (para Almacén) o el stock actual de insumos (para Materia Prima con precisión de dos decimales).',
+        efecto_inventario:
+          'Actualiza directamente las existencias actuales al valor físico contado. No crea movimientos de entrada o salida en Movimientos ni modifica el historial de pedidos/ventas.',
+        efecto_finanzas: 'Ninguno.'
+      },
+      eliminar_conteo: {
+        donde: 'Detalle del conteo → menú de opciones → Eliminar (el personal empleado requiere permiso de eliminación).',
+        que_hace: 'Elimina definitivamente el registro histórico del conteo y su detalle de productos.',
+        efecto_inventario:
+          'Ninguno: NO revierte el inventario. Si previamente se había ejecutado Reemplazar Stock con ese conteo, los stocks actuales en inventario permanecen sin cambios.',
+        efecto_finanzas: 'Ninguno.'
+      }
+    }
+  },
+
+  'Almacén General': {
+    modulo: 'Almacén General (Catálogo, Inventario y Recetas de Productos Terminados)',
+    descripcion_general:
+      'Gestiona el catálogo de productos terminados, sus precios, agrupación por cajas/lotes, stock independiente por sucursal, stock mínimo y recetas de producción, además de servir como punto de inicio para Venta, Nuevo Ingreso, Nuevo Pedido y Nueva Cotización.',
+    reglas_generales: [
+      'No se pueden crear dos productos con el mismo nombre dentro de la misma empresa (sin distinguir mayúsculas o minúsculas).',
+      'El stock se administra de forma independiente por sucursal, aunque el producto pertenezca al catálogo de la empresa.',
+      'Si existen empresas asociadas, sus productos pueden verse en Almacén General en modo solo lectura (sin opción de editarlos ni eliminarlos).',
+      'Si la empresa es de tipo solo ventas, la sección y funcionalidad de recetas no se muestra ni aplica.',
+      'Indicador visual de stock: rojo (Sin stock) cuando es 0 o menor; alerta/bajo cuando es menor o igual al stock mínimo configurado (y advertencia hasta 1.5 veces el mínimo); sin mínimo configurado advierte con 5 o menos unidades.'
+    ],
+    acciones: {
+      crear_o_editar_producto: {
+        donde: 'Almacén General → Inventario (botón Nuevo Producto o Editar dentro del detalle del producto; el personal empleado requiere permiso de creación o edición).',
+        que_hace:
+          'Permite definir nombre (obligatorio), stock actual entero en la sucursal, precios para cada tipo de precio configurado y campos opcionales como descripción, stock mínimo, código de barras, cantidad por grupo (para ventas/pedidos/conteos por grupo), múltiples categorías, costo de compra y receta de ingredientes de Materia Prima.',
+        regla_edicion_stock_directo:
+          'Modificar el stock directamente al editar un producto actualiza el stock de la sucursal de forma inmediata, pero NO crea un movimiento en Movimientos de Almacén ni genera pagos ni consume recetas.',
+        efecto_finanzas: 'Ninguno al crear o editar la ficha del producto.'
+      },
+      ver_detalle_producto: {
+        que_hace:
+          'Muestra estado de stock, cantidad en unidades y su equivalencia en grupos completos más unidades sueltas (si tiene grupo configurado), código de barras copiable, categorías, costo de compra y desplegables para consultar todos sus precios y los ingredientes de su receta.'
+      },
+      eliminar_producto: {
+        donde: 'Detalle del producto → menú → Eliminar (requiere permiso de eliminación en empleados; bloqueado para productos solo lectura de empresas asociadas).',
+        restricciones:
+          'No permite eliminar el producto si ya está incluido en pedidos de almacén existentes (primero deben eliminarse o modificarse esos pedidos).',
+        efecto_inventario_y_datos:
+          'Elimina definitivamente el producto junto con sus precios, su relación de stock en sucursales y su receta asociada.'
+      },
+      operaciones_desde_almacen: {
+        que_hace:
+          'Según los permisos asignados al usuario, permite pasar a los modos de Venta (limita cantidades al stock real disponible), Nuevo Ingreso, Nuevo Pedido o Nueva Cotización.'
+      }
+    }
+  },
+
+  'Materia Prima': {
+    modulo: 'Materia Prima (Insumos, Unidades de Medida y Recetas de Acopio)',
+    descripcion_general:
+      'Administra el inventario de materias primas e insumos de producción, admitiendo cantidades decimales según unidad de medida, control de stock mínimo, recetas entre insumos y accesos rápidos a ingresos, salidas y pedidos de acopio.',
+    reglas_generales: [
+      'No se pueden crear dos materias primas con el mismo nombre dentro de la misma empresa.',
+      'El stock y las cantidades admiten decimales según la unidad de medida configurada; sin embargo, si un ingrediente en una receta está medido en Unidad, la cantidad ingresada en la receta se restringe a enteros.',
+      'Bloqueo de unidad de medida: una vez que la materia prima tiene movimientos de inventario registrados, ya NO permite cambiar su tipo de unidad de medida al editarla.',
+      'Una materia prima puede tener receta compuesta por otras materias primas (sin repetirse ni incluirse a sí misma).'
+    ],
+    acciones: {
+      crear_o_editar_materia_prima: {
+        donde: 'Materia Prima → Inventario (botón Nuevo Producto o Editar en el detalle; requiere permiso de creación o edición en empleados).',
+        que_hace:
+          'Solicita nombre, stock actual y tipo de unidad de medida como obligatorios, además de descripción, stock mínimo, categoría y receta opcional de otros insumos.',
+        regla_edicion_stock_directo:
+          'Cambiar el stock al editar la ficha actualiza directamente la existencia actual sin generar movimientos en el historial ni registrar gastos.'
+      },
+      ver_detalle_materia_prima: {
+        que_hace:
+          'Muestra el estado (Disponible, Stock bajo o Sin stock), stock actual y stock mínimo con su unidad de medida, categoría, descripción y el listado desplegable de receta si tiene ingredientes configurados.'
+      },
+      eliminar_materia_prima: {
+        donde: 'Detalle de la materia prima → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        restricciones:
+          'No permite eliminar la materia prima si ya tiene movimientos registrados o si está siendo usada como ingrediente en la receta de otro producto.',
+        que_hace: 'Si cumple las validaciones, elimina definitivamente el insumo y su receta propia asociada.'
+      },
+      operaciones_desde_materia_prima: {
+        que_hace:
+          'En modo Nuevo Ingreso o Nueva Salida, al tocar una materia prima abre directamente el formulario de entrada (con opción de pago y consumir receta) o salida (validando que el stock sea mayor a 0). En modo Nuevo Pedido habilita la canasta para solicitar insumos.'
+      }
+    }
+  },
+
+  Clientes: {
+    modulo: 'Clientes',
+    descripcion_general:
+      'Administra el directorio de clientes de la sucursal con sus datos de contacto, porcentaje de descuento habitual, ubicación geográfica en mapa, conteo de pedidos, saldo de deuda pendiente e importación/exportación en Excel.',
+    estados: ['Activo', 'Inactivo'],
+    reglas_generales: [
+      'Si un cliente tiene configurado un porcentaje de descuento o tarifa (0% a 100%), al seleccionarlo en una Venta o Cotización se autocompleta automáticamente ese porcentaje en el campo Descuento.',
+      'Si se registra una Venta/Salida para un cliente que todavía no tiene ubicación guardada, el sistema guarda esa ubicación automáticamente en su ficha.'
+    ],
+    acciones: {
+      crear_o_editar_cliente: {
+        donde: 'Módulo Clientes (botón Nuevo Cliente o Editar en el detalle; editar requiere permiso de edición si es empleado).',
+        que_hace:
+          'Solicita Nombre completo (obligatorio) y opcionalmente celular (en móvil compatible permite elegir desde la agenda de contactos), descripción, total de pedidos, % de tarifa/descuento (0% a 100%), ubicación en mapa con dirección descriptiva y estado Activo/Inactivo al editar (al crear nace Activo).'
+      },
+      ver_detalle_cliente: {
+        que_hace:
+          'Muestra estado, teléfono con copia y acceso directo a WhatsApp, desglose de dirección y botón Ver en mapa, notas, cantidad de pedidos, % descuento y la deuda pendiente total calculada en tiempo real.'
+      },
+      exportar_e_importar_excel: {
+        donde: 'Opciones del módulo Clientes → Exportar / Importar.',
+        que_hace:
+          'Exportar descarga un archivo Excel con la lista de clientes cargados y sus columnas exactas. Importar valida exactamente las mismas columnas de exportación y actualiza de forma masiva los datos de clientes ya existentes (identificados por su identificador y nombre; no crea registros nuevos sin identificador). Requiere permiso de edición en empleados.'
+      },
+      eliminar_cliente: {
+        donde: 'Detalle del cliente → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        restricciones:
+          'No permite eliminar un cliente si ya está vinculado a movimientos o deudas existentes; en ese caso debe cambiarse su estado a Inactivo.'
+      }
+    }
+  },
+
+  Proveedores: {
+    modulo: 'Proveedores',
+    descripcion_general:
+      'Administra el directorio de proveedores de la sucursal, su calificación en estrellas, volumen de compras, cantidad de productos abastecidos y análisis de costo por kilogramo de las últimas compras de acopio.',
+    acciones: {
+      crear_o_editar_proveedor: {
+        donde: 'Módulo Proveedores (botón Nuevo Proveedor o Editar en el detalle; editar requiere permiso de edición en empleados).',
+        que_hace:
+          'Solicita Nombre completo (obligatorio), celular (importable desde contactos en móvil compatible), descripción y calificación de 0 a 5 estrellas (por defecto 1).'
+      },
+      ver_detalle_y_calificacion_rapida: {
+        que_hace:
+          'Muestra teléfono con copia y WhatsApp, descripción, cantidad total de compras registradas, cantidad de productos abastecidos y calificación con estrellas interactivas que permiten actualizar el puntaje directamente desde el detalle.'
+      },
+      ver_formula_ultimas_compras: {
+        donde: 'Detalle del proveedor → enlace Ver fórmula.',
+        que_hace:
+          'Muestra las últimas 5 compras de Materia Prima/Acopio vinculadas a ese proveedor con fecha, concepto, monto total, kilogramos entregados y cálculo automático del costo por kilogramo.'
+      },
+      eliminar_proveedor: {
+        donde: 'Detalle del proveedor → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        que_hace: 'Elimina definitivamente la ficha del proveedor.'
+      }
+    }
+  },
+
+  'Recursos Humanos': {
+    modulo: 'Recursos Humanos (Personal y Organigrama)',
+    descripcion_general:
+      'Gestiona las cuentas y permisos del personal de la empresa, el restablecimiento de contraseñas y la estructura jerárquica interactiva de la organización (Organigrama).',
+    submodulos: ['Personal', 'Organigrama'],
+    reglas_generales: [
+      'El acceso a los módulos y submódulos de cada empleado depende de su Cargo, mientras que acciones sensibles (Crear, Editar, Eliminar, Anular, Reemplazar, Información, Sucursales) se controlan mediante sus Permisos Adicionales.',
+      'El correo de acceso del empleado se autogenera al crearlo y queda bloqueado (no editable) posteriormente; no permite correos duplicados dentro de la misma empresa.'
+    ],
+    acciones: {
+      crear_o_editar_personal: {
+        donde: 'Recursos Humanos → Personal (botón Nuevo Personal o Editar en detalle; requiere permiso de creación o edición si quien opera es empleado).',
+        que_hace:
+          'Solicita Nombres, Apellidos, Cargo y Sucursal obligatorios, teléfono opcional, estado Activo/Inactivo al editar y selección de Permisos Adicionales (Crear, Editar, Eliminar, Anular, Reemplazar, Información y Sucursales). Al crear genera automáticamente el correo empleado.',
+        efecto_estado: 'Desactivar a un empleado impide que siga operando como personal activo sin borrar su historial.'
+      },
+      ver_detalle_personal: {
+        que_hace:
+          'Muestra estado (Activo/Inactivo), cargo, sucursal, a quién reporta según el organigrama, correo copiable, teléfono con acceso directo a WhatsApp y cantidad de permisos activos.'
+      },
+      resetear_contrasena: {
+        donde: 'Detalle del personal → menú → Resetear contraseña.',
+        que_hace:
+          'Borra la contraseña actual del empleado para que pueda definir una nueva contraseña cuando vuelva a iniciar sesión con su código/correo.'
+      },
+      eliminar_personal: {
+        donde: 'Detalle del personal → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        que_hace: 'Elimina los permisos del empleado y borra definitivamente su ficha de personal.'
+      },
+      gestionar_organigrama: {
+        donde: 'Recursos Humanos → Organigrama.',
+        que_hace:
+          'Permite construir el árbol jerárquico agregando cuadrantes subordinados (Jerarquía hacia abajo) o en el mismo nivel (Nivel hacia los lados), asignando empleados activos o al Administrador del sistema en cada nodo.',
+        guardado_y_vistas:
+          'Al asignar o cambiar una persona o al eliminar un cuadrante (siempre queda al menos un nodo raíz), los cambios se guardan automáticamente en la empresa. Permite zoom y arrastre; cuando se abre en modo consulta/perfil funciona en solo lectura resaltando el nodo del usuario actual como "Tú".'
+      }
+    }
+  },
+
+  Balance: {
+    modulo: 'Finanzas → Balance',
+    descripcion_general:
+      'Tablero analítico de solo consulta que resume Ingresos Totales (ventas), Egresos Totales (pagos/gastos), Total General, Deudas Pendientes, Total Ganancias, desglose por método de pago y rankings de productos y clientes para el periodo seleccionado.',
+    periodos_disponibles: ['Diario', 'Semanal', 'Mensual', 'Anual', 'Personalizada'],
+    reglas_calculo: [
+      'Ingresos Totales: suma únicamente ventas/salidas de Almacén finalizadas dentro del periodo seleccionado (excluye anuladas).',
+      'Egresos Totales: suma los gastos/pagos registrados en Finanzas → Pagos dentro del periodo seleccionado.',
+      'Total General = Ingresos Totales − Egresos Totales.',
+      'Deudas Pendientes: suma el saldo pendiente actual de las deudas cuya fecha de deuda corresponde al periodo seleccionado.',
+      'Total Ganancias = Total General − Deudas Pendientes.',
+      'Resumen por Método de Pago: calcula Ventas, Gastos y Balance (Ventas − Gastos) por separado para QR, Transferencia, Efectivo, Crédito y Otros.',
+      'Rankings: muestra Top 5 Productos Más Vendidos y Top 5 Mejores Clientes del periodo (expandibles al Top 10).'
+    ],
+    efecto_datos: 'Ninguno: es una pantalla puramente informativa de lectura y cálculo sobre datos existentes.'
+  },
+
+  Deudas: {
+    modulo: 'Finanzas → Deudas',
+    descripcion_general:
+      'Controla cuentas por cobrar y deudas registradas manualmente o generadas automáticamente por ventas/entregas a crédito, permitiendo editar vencimientos, registrar o revertir abonos parciales y consultar el comprobante asociado.',
+    estados: ['Pendiente', 'Vencida', 'Pagada'],
+    reglas_generales: [
+      'Las deudas pueden crearse manualmente desde Deudas o generarse automáticamente al confirmar una salida/venta de Almacén o entrega de Pedido de Almacén con método Crédito.',
+      'Si una deuda proviene automáticamente de un movimiento de salida de Almacén, su protección financiera restringe la edición (solo permite cambiar Fecha de vencimiento y Concepto) y bloquea su eliminación directa.'
+    ],
+    acciones: {
+      crear_o_editar_deuda: {
+        donde: 'Finanzas → Deudas (botón Nueva Deuda o Editar en el detalle; editar requiere permiso de actualización en empleados).',
+        que_hace:
+          'Al crear solicita Fecha de deuda (hoy por defecto), Fecha de vencimiento (un mes después por defecto; debe ser posterior a la fecha de deuda), Monto total mayor a 0, Concepto obligatorio y Cliente opcional. Nace en estado Pendiente con saldo pendiente igual al monto total. Al editar una deuda originada por un movimiento, solo deja modificar Fecha de vencimiento y Concepto.'
+      },
+      registrar_pago_parcial: {
+        donde: 'Detalle de la deuda → botón Nuevo Pago (habilitado mientras el saldo pendiente sea mayor a 0).',
+        que_hace:
+          'Solicita fecha del abono, monto mayor a 0 (sin superar el saldo pendiente actual) y detalle opcional. Resta el monto del saldo pendiente y lo agrega al Historial de Pagos.',
+        efecto_estado:
+          'Si el saldo pendiente llega a 0, cambia la deuda a estado Pagada; si queda saldo restante y la fecha de vencimiento ya pasó pasa a Vencida, de lo contrario queda en Pendiente.',
+        efecto_inventario_y_gastos: 'Ninguno: no afecta stock ni crea registros en Gastos/Pagos.'
+      },
+      eliminar_pago_parcial: {
+        donde: 'Detalle de la deuda → Ver desglose y pagos → botón eliminar en el abono del Historial de Pagos.',
+        que_hace:
+          'Borra ese abono parcial y suma nuevamente su monto al saldo pendiente de la deuda, recalculando su estado a Pendiente (o Vencida si su fecha de vencimiento ya pasó).'
+      },
+      ver_movimiento_vinculado: {
+        cuando: 'Disponible cuando la deuda se originó desde una salida/venta de Almacén.',
+        que_hace: 'Abre el detalle del movimiento de salida asociado.'
+      },
+      eliminar_deuda: {
+        donde: 'Detalle de la deuda → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        restricciones:
+          'No permite eliminar manualmente una deuda vinculada a un movimiento de salida de Almacén (debe anularse ese movimiento primero para revertir deuda, abonos y stock). Si es manual, la elimina definitivamente junto con sus pagos parciales.'
+      },
+      exportar_deudas: {
+        donde: 'Finanzas → Deudas (según permiso de exportación).',
+        que_hace: 'Exporta a un archivo Excel las deudas según la búsqueda y filtros aplicados actualmente (estado, cliente, fechas y orden).'
+      }
+    }
+  },
+
+  'Pagos (Finanzas)': {
+    modulo: 'Finanzas → Pagos (Gastos y Egresos; distinto a Damabrava → Pagos)',
+    descripcion_general:
+      'Registra y consulta los egresos y pagos generales del negocio (pagos manuales, pagos vinculados a entradas de inventario y gastos de compra/transporte generados al entregar pedidos de Materia Prima). No corresponde a las planillas de producción de Damabrava.',
+    nota_diferenciacion:
+      'Este módulo administra gastos/egresos financieros generales; el pago por mano de obra de producción se gestiona aparte en Damabrava → Pagos.',
+    reglas_generales: [
+      'Los pagos generados automáticamente desde una entrada de inventario (Almacén o Materia Prima) o desde la entrega de un pedido de Materia Prima tienen bloqueo de integridad: no pueden editarse ni eliminarse manualmente desde Finanzas → Pagos.'
+    ],
+    acciones: {
+      crear_o_editar_pago: {
+        donde: 'Finanzas → Pagos (botón Nuevo Pago o Editar Pago en el detalle; editar requiere permiso de actualización y ver detalle requiere permiso de información en empleados).',
+        que_hace:
+          'Solicita Fecha del pago, Valor mayor a 0, Concepto obligatorio, Método de pago obligatorio (Efectivo, QR, Transferencia, etc.) y Proveedor opcional.',
+        restriccion_edicion:
+          'No permite editar un pago si está asociado a un movimiento de entrada o pedido de acopio.'
+      },
+      ver_origen_vinculado: {
+        que_hace:
+          'Cuando el pago se originó en otro módulo, el menú del detalle muestra Ver Almacén (entrada de almacén), Ver Acopio (entrada de materia prima) o Ver Pedido (pedido de materia prima).'
+      },
+      eliminar_pago: {
+        donde: 'Detalle del pago → menú → Eliminar (requiere permiso de eliminación en empleados).',
+        restricciones:
+          'Si el pago está vinculado a una entrada de Almacén/Materia Prima o a un pedido de Materia Prima, impide eliminarlo manualmente; en ese caso debe anularse el movimiento o la entrega del pedido correspondiente. Si es un gasto manual independiente, lo elimina definitivamente y deja de sumar en Egresos del Balance.'
+      },
+      exportar_pagos: {
+        donde: 'Finanzas → Pagos (según permiso de exportación).',
+        que_hace: 'Exporta a un archivo Excel los pagos/gastos según la búsqueda y filtros aplicados (método de pago, proveedor, fechas y orden).'
+      }
+    }
   }
 };
 
@@ -414,6 +800,46 @@ const TEMAS_COMPORTAMIENTO_DISPONIBLES = [
   {
     clave: 'damabrava',
     descripcion: 'Comportamiento completo de Damabrava: Mi Producción, Verificación (ajustes de receta, anular verificación, eliminar, ingresar a almacén parcial/total, exportar), Reglas y Pagos de producción.'
+  },
+  {
+    clave: 'cotizaciones',
+    descripcion: 'Comportamiento completo de Cotizaciones: crear desde canasta sin límite de stock, descuento automático de cliente, aprobar, anular aprobación, realizar venta desde cotización, completar, anular completado, copiar y eliminar.'
+  },
+  {
+    clave: 'conteos',
+    descripcion: 'Comportamiento completo de Conteos físicos: crear en Almacén (unidades o grupos) o Materia Prima, regla de campos vacíos e ítems > 0, consultar diferencias, reemplazar stock y eliminar conteo.'
+  },
+  {
+    clave: 'almacen_general',
+    descripcion: 'Comportamiento de Almacén General (gestión de catálogo y productos terminados): crear, editar, stock por sucursal, edición directa de stock, precios, agrupación, recetas, productos solo lectura asociados y eliminar producto.'
+  },
+  {
+    clave: 'materia_prima',
+    descripcion: 'Comportamiento de Materia Prima (gestión de insumos/acopio): crear, editar, bloqueo de cambio de unidad de medida con movimientos, stock mínimo, recetas de acopio y restricciones para eliminar.'
+  },
+  {
+    clave: 'clientes',
+    descripcion: 'Comportamiento completo de Clientes: crear/editar ficha, % descuento automático en ventas/cotizaciones, guardado de ubicación, ver deuda pendiente, exportar/importar Excel masivo y restricciones para eliminar.'
+  },
+  {
+    clave: 'proveedores',
+    descripcion: 'Comportamiento completo de Proveedores: crear/editar ficha, calificación rápida en estrellas, conteo de compras/productos, fórmula de costo por kilo de últimas 5 compras y eliminar.'
+  },
+  {
+    clave: 'recursos_humanos',
+    descripcion: 'Comportamiento completo de Recursos Humanos (Personal y Organigrama): alta/edición de empleados, correo autogenerado bloqueado, permisos adicionales, resetear contraseña, eliminar y estructura/guardado automático del Organigrama.'
+  },
+  {
+    clave: 'balance',
+    descripcion: 'Comportamiento de Finanzas → Balance: cálculo de Ingresos, Egresos, Total General, Deudas Pendientes, Total Ganancias, resumen por método de pago y rankings Top 5/Top 10 según periodo.'
+  },
+  {
+    clave: 'deudas',
+    descripcion: 'Comportamiento completo de Finanzas → Deudas: crear/editar (restricción si viene de movimiento), registrar y eliminar pagos parciales con recálculo de saldo/estado, ver movimiento vinculado, restricciones al eliminar y exportar.'
+  },
+  {
+    clave: 'pagos_finanzas',
+    descripcion: 'Comportamiento completo de Finanzas → Pagos (Gastos/Egresos, distinto a Damabrava → Pagos): registrar pagos manuales, bloqueo al editar/eliminar pagos vinculados a entradas o pedidos de acopio, ver origen y exportar.'
   }
 ];
 
@@ -480,6 +906,86 @@ const obtenerComportamientoPorClave = (clave) => {
       disponible: true,
       tema: 'Producción Damabrava',
       comportamiento: { 'Producción Damabrava': COMPORTAMIENTO_MODULOS['Producción Damabrava'] }
+    };
+  }
+
+  if (normalizada === 'cotizaciones' || normalizada === 'cotizacion') {
+    return {
+      disponible: true,
+      tema: 'Cotizaciones',
+      comportamiento: { Cotizaciones: COMPORTAMIENTO_MODULOS.Cotizaciones }
+    };
+  }
+
+  if (normalizada === 'conteos' || normalizada === 'conteo') {
+    return {
+      disponible: true,
+      tema: 'Conteos',
+      comportamiento: { Conteos: COMPORTAMIENTO_MODULOS.Conteos }
+    };
+  }
+
+  if (normalizada === 'almacen_general' || normalizada === 'almacen') {
+    return {
+      disponible: true,
+      tema: 'Almacén General',
+      comportamiento: { 'Almacén General': COMPORTAMIENTO_MODULOS['Almacén General'] }
+    };
+  }
+
+  if (normalizada === 'materia_prima' || normalizada === 'acopio') {
+    return {
+      disponible: true,
+      tema: 'Materia Prima',
+      comportamiento: { 'Materia Prima': COMPORTAMIENTO_MODULOS['Materia Prima'] }
+    };
+  }
+
+  if (normalizada === 'clientes' || normalizada === 'cliente') {
+    return {
+      disponible: true,
+      tema: 'Clientes',
+      comportamiento: { Clientes: COMPORTAMIENTO_MODULOS.Clientes }
+    };
+  }
+
+  if (normalizada === 'proveedores' || normalizada === 'proveedor') {
+    return {
+      disponible: true,
+      tema: 'Proveedores',
+      comportamiento: { Proveedores: COMPORTAMIENTO_MODULOS.Proveedores }
+    };
+  }
+
+  if (normalizada === 'recursos_humanos' || normalizada === 'personal' || normalizada === 'organigrama') {
+    return {
+      disponible: true,
+      tema: 'Recursos Humanos (Personal y Organigrama)',
+      comportamiento: { 'Recursos Humanos': COMPORTAMIENTO_MODULOS['Recursos Humanos'] }
+    };
+  }
+
+  if (normalizada === 'balance') {
+    return {
+      disponible: true,
+      tema: 'Finanzas → Balance',
+      comportamiento: { Balance: COMPORTAMIENTO_MODULOS.Balance }
+    };
+  }
+
+  if (normalizada === 'deudas' || normalizada === 'deuda') {
+    return {
+      disponible: true,
+      tema: 'Finanzas → Deudas',
+      comportamiento: { Deudas: COMPORTAMIENTO_MODULOS.Deudas }
+    };
+  }
+
+  if (normalizada === 'pagos_finanzas' || normalizada === 'pagos_gastos' || normalizada === 'gastos') {
+    return {
+      disponible: true,
+      tema: 'Finanzas → Pagos (Gastos)',
+      comportamiento: { 'Pagos (Finanzas)': COMPORTAMIENTO_MODULOS['Pagos (Finanzas)'] }
     };
   }
 

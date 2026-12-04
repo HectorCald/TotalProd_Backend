@@ -1,5 +1,14 @@
 const { supabase } = require('../../config/supabase');
 const { aplicarFiltroFecha } = require('../../utils/fechaRangeHelper');
+const {
+    buildOrIlikePattern,
+    isPositiveIntegerSearch,
+    getEmpresaContextBySucuId,
+    findMatchingProductIds,
+    findMatchingBranchScopedIds,
+    addIdInFilter,
+    fetchUnionSearch
+} = require('../../utils/almacenSearchHelper');
 
 const COTIZACION_SELECT = `
     id,
@@ -176,95 +185,118 @@ class cotizaciones {
             const offset = (sanitizedPage - 1) * sanitizedLimit;
             const searchTerm = typeof search === 'string' ? search.trim() : '';
 
-            let query = supabase
-                .from('cotizaciones')
-                .select(COTIZACION_SELECT, { count: 'estimated' })
-                .eq('sucu_id', sucuId);
+            const applyBaseFilters = (baseQuery) => {
+                let q = baseQuery.eq('sucu_id', sucuId);
 
-            if (estado) {
-                query = query.eq('estado', estado);
-            }
-
-            if (clienteId) {
-                query = query.eq('cliente_id', clienteId);
-            }
-
-            query = aplicarFiltroFecha(query, 'fecha', filtroFecha);
-
-            if (searchTerm) {
-                const normalizedSearch = `%${searchTerm}%`;
-                const orFilters = [];
-
-                const numericValue = Number(searchTerm);
-                if (!Number.isNaN(numericValue)) {
-                    orFilters.push(`numero_cotizacion.eq.${numericValue}`);
+                if (estado) {
+                    q = q.eq('estado', estado);
                 }
 
-                orFilters.push(
-                    `codigo.ilike.${normalizedSearch}`,
-                    `observaciones.ilike.${normalizedSearch}`,
-                    `metodo_pago.ilike.${normalizedSearch}`
-                );
-
-                const { data: clientesMatches, error: clientesError } = await supabase
-                    .from('clients')
-                    .select('id')
-                    .ilike('name', normalizedSearch);
-
-                if (!clientesError && clientesMatches?.length) {
-                    const clienteIds = clientesMatches.map(cliente => cliente.id);
-                    if (clienteIds.length > 0) {
-                        orFilters.push(`cliente_id.in.(${clienteIds.join(',')})`);
-                    }
+                if (clienteId) {
+                    q = q.eq('cliente_id', clienteId);
                 }
 
-                const { data: productosMatches, error: productosError } = await supabase
-                    .from('products_almacen')
-                    .select('id')
-                    .or(`name.ilike.${normalizedSearch},description.ilike.${normalizedSearch}`);
+                return aplicarFiltroFecha(q, 'fecha', filtroFecha);
+            };
 
-                if (!productosError && productosMatches?.length) {
-                    const productIds = productosMatches.map(producto => producto.id);
-                    if (productIds.length > 0) {
-                        const { data: detalleMatches, error: detalleError } = await supabase
-                            .from('cotizacion_detalle')
-                            .select('cotizacion_id')
-                            .in('producto_almacen_id', productIds);
-
-                        if (!detalleError && detalleMatches?.length) {
-                            const cotizacionIds = Array.from(new Set(detalleMatches.map(detalle => detalle.cotizacion_id)));
-                            if (cotizacionIds.length > 0) {
-                                orFilters.push(`id.in.(${cotizacionIds.join(',')})`);
-                            }
-                        }
-                    }
-                }
-
-                if (orFilters.length > 0) {
-                    query = query.or(orFilters.join(','));
-                }
-            }
+            let orderBy = 'fecha';
+            let ascending = false;
 
             switch (ordenamiento) {
                 case 'fecha_asc':
-                    query = query.order('fecha', { ascending: true });
+                    orderBy = 'fecha';
+                    ascending = true;
                     break;
                 case 'numero_desc':
-                    query = query.order('numero_cotizacion', { ascending: false });
+                    orderBy = 'numero_cotizacion';
+                    ascending = false;
                     break;
                 case 'numero_asc':
-                    query = query.order('numero_cotizacion', { ascending: true });
+                    orderBy = 'numero_cotizacion';
+                    ascending = true;
                     break;
                 default:
-                    query = query.order('fecha', { ascending: false });
+                    orderBy = 'fecha';
+                    ascending = false;
                     break;
             }
 
-            const { data, error, count } = await query.range(offset, offset + sanitizedLimit - 1);
+            let data = [];
+            let count = 0;
+            let hasNextPage = false;
 
-            if (error) {
-                console.error('Error obteniendo cotizaciones:', error);
-                return { success: false, message: 'Error al obtener las cotizaciones', error };
+            if (searchTerm) {
+                const { branchIds } = await getEmpresaContextBySucuId(supabase, sucuId);
+                const [productIds, clienteMatches] = await Promise.all([
+                    findMatchingProductIds(supabase, searchTerm),
+                    findMatchingBranchScopedIds(supabase, 'clients', searchTerm, branchIds)
+                ]);
+
+                const pattern = buildOrIlikePattern(searchTerm);
+                const wildcardPattern = buildOrIlikePattern(searchTerm, { wildcard: true });
+                const orFilters = [];
+                const extraInFilters = [];
+
+                if (isPositiveIntegerSearch(searchTerm)) {
+                    orFilters.push(`numero_cotizacion.eq.${Number(searchTerm)}`);
+                }
+
+                orFilters.push(
+                    `codigo.ilike.${pattern}`,
+                    `observaciones.ilike.${wildcardPattern}`,
+                    `metodo_pago.ilike.${wildcardPattern}`
+                );
+
+                addIdInFilter(orFilters, extraInFilters, 'cliente_id', clienteMatches);
+
+                const searchResult = await fetchUnionSearch({
+                    supabase,
+                    table: 'cotizaciones',
+                    selectString: COTIZACION_SELECT,
+                    detailRelation: {
+                        table: 'cotizacion_detalle',
+                        column: 'producto_almacen_id'
+                    },
+                    applyBaseFilters,
+                    orderBy,
+                    ascending,
+                    page: sanitizedPage,
+                    limit: sanitizedLimit,
+                    orFilters,
+                    extraInFilters,
+                    productIds
+                });
+
+                if (searchResult.error) {
+                    console.error('Error obteniendo cotizaciones:', searchResult.error);
+                    return { success: false, message: 'Error al obtener las cotizaciones', error: searchResult.error };
+                }
+
+                data = searchResult.data;
+                count = searchResult.total;
+                hasNextPage = searchResult.hasNextPage;
+            } else {
+                const query = applyBaseFilters(
+                    supabase
+                        .from('cotizaciones')
+                        .select(COTIZACION_SELECT, { count: 'estimated' })
+                )
+                    .order(orderBy, { ascending })
+                    .order('id', { ascending: false })
+                    .range(offset, offset + sanitizedLimit - 1);
+
+                const { data: queryData, error, count: queryCount } = await query;
+
+                if (error) {
+                    console.error('Error obteniendo cotizaciones:', error);
+                    return { success: false, message: 'Error al obtener las cotizaciones', error };
+                }
+
+                data = queryData || [];
+                count = typeof queryCount === 'number' ? queryCount : data.length;
+                hasNextPage = typeof queryCount === 'number'
+                    ? queryCount > offset + sanitizedLimit
+                    : data.length === sanitizedLimit;
             }
 
             // Si no hay cotizaciones, retornar array vacío
@@ -287,9 +319,6 @@ class cotizaciones {
             }));
 
             const total = typeof count === 'number' ? count : cotizacionesMapeadas?.length || 0;
-            const hasNextPage = typeof count === 'number'
-                ? count > offset + sanitizedLimit
-                : (cotizacionesMapeadas?.length || 0) === sanitizedLimit;
 
             return {
                 success: true,

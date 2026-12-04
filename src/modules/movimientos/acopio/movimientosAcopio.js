@@ -1,5 +1,6 @@
 const { supabase } = require('../../../config/supabase');
 const { aplicarFiltroFecha } = require('../../../utils/fechaRangeHelper');
+const { buildSearchWildcard } = require('../../../utils/searchHelper');
 
 class movimientosAcopio {
   // Crear un movimiento
@@ -308,10 +309,11 @@ class movimientosAcopio {
 
       // Filtrar por nombre de producto a nivel de base de datos
       if (search && search.trim() !== '') {
+        const wildcardTerm = buildSearchWildcard(search) || search.trim();
         const { data: prodMatches } = await supabase
           .from('products_acopio')
           .select('id')
-          .ilike('name', `%${search.trim()}%`);
+          .ilike('name', `%${wildcardTerm}%`);
 
         const matchedIds = (prodMatches || []).map(p => p.id);
         if (matchedIds.length === 0) {

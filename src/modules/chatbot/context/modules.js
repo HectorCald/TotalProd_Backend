@@ -154,14 +154,14 @@ const MODULES_CONTEXT = [
       { id: 'estado', title: 'Estado', type: 'select', options: ['finalizado', 'anulado'] },
       { id: 'cliente_nombre', title: 'Nombre del cliente', type: 'text' },
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
-      { id: 'search', title: 'Buscar por producto', type: 'text' },
+      { id: 'search', title: 'Buscar por producto, código de movimiento, número de orden, concepto, cliente o proveedor (en Materia Prima filtra por producto)', type: 'text' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
     ],
     methods: [
       {
         id: 'movimientosAlmacen.getAll',
         name: 'Consultar movimientos de almacén filtrados',
-        description: 'Consulta movimientos de almacén en SQL recorriendo de 30 en 30. IMPORTANTE: por defecto solo trae cabecera SIN los productos. Si el usuario pregunta QUÉ productos se vendieron o ingresaron, usar incluir_detalle=true para ejecutar movimientosAlmacen.getById.',
+        description: 'Consulta movimientos de almacén filtrando por producto contenido, código de comprobante, número de orden, concepto, cliente o proveedor. Con incluir_detalle=true carga también deuda/pedido asociado y cantidad o lista de productos.',
         acceptedFilters: ['tipo', 'estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'movimientosAlmacen.getById (obtiene productos, cantidades, precios, subtotales, concepto, observaciones, descuento, aumento y deudas/pedidos asociados)',
@@ -202,7 +202,7 @@ const MODULES_CONTEXT = [
       {
         id: 'movimientosAcopio.getAll',
         name: 'Consultar movimientos de materia prima filtrados',
-        description: 'Consulta movimientos de materia prima en SQL filtrando por tipo, estado, fecha y búsqueda. Incluye producto, cantidad, unidad, proveedor, cliente y responsable.',
+        description: 'Consulta movimientos de materia prima en SQL filtrando por tipo, estado, fecha y búsqueda ("search" filtra directamente movimientos de ese producto de materia prima). Incluye producto, cantidad, unidad, proveedor, cliente y responsable.',
         acceptedFilters: ['tipo', 'estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: false,
         returns: 'codigo (ej. MAE/MAS), numero_orden, type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable'
@@ -222,18 +222,18 @@ const MODULES_CONTEXT = [
     filters: [
       { id: 'estado', title: 'Estado del pedido', type: 'select', options: ['Pendiente', 'Entregado', 'Completado'] },
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
-      { id: 'search', title: 'Buscar por código o producto', type: 'text' },
+      { id: 'search', title: 'Buscar por producto, código o número en Almacén; en Materia Prima únicamente por producto', type: 'text' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
     ],
     methods: [
       {
         id: 'pedidosAlmacen.getAll',
         name: 'Consultar pedidos de almacén filtrados',
-        description: 'Consulta pedidos de almacén en SQL. Por defecto trae cabecera; usar incluir_detalle=true si el usuario pregunta qué productos incluye cada pedido.',
+        description: 'Consulta pedidos de almacén filtrando por producto incluido, código, número de pedido, cliente o sucursal. Con incluir_detalle=true obtiene los productos del pedido.',
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'pedidosAlmacen.getProductos (obtiene los productos, cantidades y precios de cada pedido por ID)',
-        returns: 'codigo (ej. PA-...), numero_pedido, estado, fecha, fecha_entregado, agrupado, tipo_precio, sucursal, sucursal_destino, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
+        returns: 'codigo, numero_pedido, estado, fecha, fecha_entregado, agrupado, tipo_precio, sucursal, sucursal_destino, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
       },
       {
         id: 'pedidosAlmacen.getPedidosAnuales',
@@ -246,7 +246,7 @@ const MODULES_CONTEXT = [
       {
         id: 'pedidosAcopio.getAll',
         name: 'Consultar pedidos de materia prima filtrados',
-        description: 'Consulta pedidos de materia prima en SQL filtrando por estado, fecha y búsqueda.',
+        description: 'Consulta pedidos de materia prima en SQL filtrando por estado, fecha y búsqueda. IMPORTANTE: en Pedidos de Materia Prima el filtro "search" busca ÚNICAMENTE por producto (no soporta búsqueda por código).',
         acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
         supportsDetail: false,
         returns: 'codigo, numero_pedido, estado, estado_entrega, fecha, fecha_entregado, producto, cantidad, tipo_medida, cantidad_entregada, sucursal, observaciones, responsable'
@@ -286,14 +286,14 @@ const MODULES_CONTEXT = [
       { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'aprobada', 'completado', 'anulado'] },
       { id: 'cliente_nombre', title: 'Nombre del cliente', type: 'text' },
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
-      { id: 'search', title: 'Buscar por código o producto', type: 'text' },
+      { id: 'search', title: 'Buscar por producto, código, número de cotización o cliente', type: 'text' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
     ],
     methods: [
       {
         id: 'cotizaciones.getAll',
         name: 'Consultar cotizaciones filtradas',
-        description: 'Consulta cotizaciones en SQL filtrando por estado, cliente_nombre, fecha y búsqueda. Por defecto trae cabecera; usar incluir_detalle=true si pregunta qué productos se cotizaron.',
+        description: 'Consulta cotizaciones filtrando por producto contenido, código, número de cotización, estado, cliente o fecha. Con incluir_detalle=true obtiene los productos cotizados.',
         acceptedFilters: ['estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'cotizaciones.getProductos (obtiene productos, cantidades y precio unitario por ID)',
@@ -441,6 +441,7 @@ const MODULES_CONTEXT = [
     description: 'Revisión y verificación de registros de producción de Damabrava (todos los registros de producción de la empresa, por estado pendiente, verificado o Ingresado).',
     filters: [
       { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'verificado', 'Ingresado'] },
+      { id: 'solo_ingresos_parciales', title: 'Solo registros verificados con ingresos parciales (ingresado mayor a 0 pero menor al verificado)', type: 'boolean', options: [true, false] },
       { id: 'search', title: 'Buscar por producto, responsable o lote', type: 'text' },
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
@@ -449,10 +450,10 @@ const MODULES_CONTEXT = [
       {
         id: 'registrosProduccionDamabrava.getAll',
         name: 'Consultar registros de producción Damabrava',
-        description: 'Consulta registros de producción de Damabrava en SQL filtrando por estado (pendiente = sin verificar, verificado, Ingresado), búsqueda, fecha y ordenamiento, recorriendo de 30 en 30.',
-        acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
-        supportsDetail: false,
-        returns: 'total_coincidencias, por_estado y registros (fecha, fecha_verificado, estado, proceso, lote, microondas, vencimiento, producto, sucursal, terminados, cantidad_verificada, cantidad_ingresada, envases_terminados, observaciones, responsable)'
+        description: 'Consulta registros de producción Damabrava filtrando por estado (pendiente, verificado, Ingresado), solo_ingresos_parciales (cuando tienen parte ingresada pero no todo), búsqueda y fecha. Con incluir_detalle=true carga los movimientos de ingreso a almacén vinculados a cada registro.',
+        acceptedFilters: ['estado', 'solo_ingresos_parciales', 'search', 'fecha', 'sort_order'],
+        supportsDetail: true,
+        returns: 'total_coincidencias, por_estado y registros con cantidad_verificada, cantidad_ingresada, pendiente_por_ingresar y movimientos_ingreso si incluir_detalle=true'
       }
     ]
   },
@@ -464,6 +465,7 @@ const MODULES_CONTEXT = [
     description: 'Registro y seguimiento de la producción personal del usuario actual en Damabrava.',
     filters: [
       { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'verificado', 'Ingresado'] },
+      { id: 'solo_ingresos_parciales', title: 'Solo registros verificados con ingresos parciales (ingresado mayor a 0 pero menor al verificado)', type: 'boolean', options: [true, false] },
       { id: 'search', title: 'Buscar por producto o lote', type: 'text' },
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
@@ -472,10 +474,10 @@ const MODULES_CONTEXT = [
       {
         id: 'registrosProduccionDamabrava.getByUser',
         name: 'Consultar mi producción Damabrava',
-        description: 'Consulta los registros de producción propios del usuario logueado en Damabrava, filtrando por estado, fecha y búsqueda.',
-        acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
-        supportsDetail: false,
-        returns: 'total_coincidencias, por_estado y registros propios (fecha, fecha_verificado, estado, proceso, lote, microondas, vencimiento, producto, terminados, cantidad_verificada, cantidad_ingresada, envases_terminados, observaciones)'
+        description: 'Consulta los registros de producción propios del usuario logueado filtrando por estado, solo_ingresos_parciales, fecha y búsqueda. Con incluir_detalle=true carga sus movimientos de ingreso a almacén vinculados.',
+        acceptedFilters: ['estado', 'solo_ingresos_parciales', 'search', 'fecha', 'sort_order'],
+        supportsDetail: true,
+        returns: 'total_coincidencias, por_estado y registros propios con cantidad_verificada, cantidad_ingresada, pendiente_por_ingresar y movimientos_ingreso si incluir_detalle=true'
       }
     ]
   },

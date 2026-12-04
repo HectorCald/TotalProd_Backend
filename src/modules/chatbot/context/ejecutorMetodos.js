@@ -14,10 +14,13 @@ const cotizaciones = require('../../cotizaciones/cotizaciones');
 const gastos = require('../../pagos/gastos');
 const deudas = require('../../deudas/deudas');
 const sucursales = require('../../sucursales/sucursales');
+const registrosProduccionDamabrava = require('../../custom/damabrava/produccion/registrosProduccionDamabrava');
+const reglasProduccionDamabrava = require('../../custom/damabrava/reglas/reglasProduccionDamabrava');
+const pagosDamabrava = require('../../custom/damabrava/pagos/pagosDamabrava');
 
 const LIMITE_POR_PAGINA = 30;
 const MAX_PAGINAS = 20;
-const LIMITE_DETALLE = 10;
+const LIMITE_DETALLE = 5;
 const LIMITE_FILAS_IA = 40;
 const DIAS_VENTANA_DEFECTO = 30;
 
@@ -199,6 +202,33 @@ const limpiarTerminoBusquedaProducto = (search) => {
   return singularizarPalabra(tokens[0]);
 };
 
+const esCodigoDocumento = (search = '') => {
+  const v = String(search || '').trim();
+  return /^[A-Za-z]{1,8}-[A-Za-z0-9-]+$/.test(v);
+};
+
+const prepararSearchAlmacen = (search) => {
+  if (!search || typeof search !== 'string') return null;
+  const limpio = search.trim();
+  if (!limpio) return null;
+  if (esCodigoDocumento(limpio) || /^\d+$/.test(limpio)) {
+    return limpio;
+  }
+  const tokens = extraerTokensRelevantes(limpio);
+  if (tokens.length === 0) return limpio;
+  return tokens.map(singularizarPalabra).join(' ');
+};
+
+const resolverRangoFechaConSearch = (fecha, search) => {
+  if ((!fecha || typeof fecha !== 'object') && esCodigoDocumento(search)) {
+    return {
+      filtroFecha: { inicio: null, fin: null },
+      rangoInfo: { inicio: null, fin: null, por_defecto_30_dias: false }
+    };
+  }
+  return resolverRangoFecha(fecha);
+};
+
 const resolverEmpresaId = async (empresaId, branchId) => {
   if (empresaId) return empresaId;
   if (!branchId) return null;
@@ -352,6 +382,96 @@ const adjuntarMetaAccion = (resultado, tipoEntidad, itemsRaw = []) => {
     configurable: true
   });
   return resultado;
+};
+
+const procesarRegistrosProduccionDamabrava = async ({
+  items = [],
+  branchId,
+  filtros = {},
+  incluirDetalle = false,
+  incluirProductosLista = true,
+  incluirResponsable = false,
+  rangoInfo,
+  onProgress
+}) => {
+  let filtrados = items;
+  if (filtros.solo_ingresos_parciales === true || filtros.solo_ingresos_parciales === 'true') {
+    filtrados = filtrados.filter((r) => {
+      const verificada = Number(r.cantidad_verificada) || 0;
+      const ingresada = Number(r.cantidad_ingresada) || 0;
+      return ingresada > 0 && (r.estado === 'verificado' || (verificada > 0 && ingresada < verificada));
+    });
+  }
+
+  const mapeados = filtrados.map((r) => {
+    const verificada = Number(r.cantidad_verificada);
+    const ingresada = Number(r.cantidad_ingresada);
+    const pendienteIngreso = Number.isFinite(verificada) && Number.isFinite(ingresada) && verificada > 0
+      ? Math.max(0, Math.round((verificada - ingresada) * 100) / 100)
+      : null;
+
+    return {
+      id: r.id,
+      sucursal_id: r.sucursal_id || r.sucursal?.id || branchId || null,
+      fecha: r.fecha,
+      fecha_verificado: r.fecha_verificado || null,
+      estado: r.estado,
+      proceso: r.proceso || null,
+      lote: r.lote ?? null,
+      microondas: r.microondas ?? null,
+      vencimiento: r.vencimiento || null,
+      producto: r.producto_almacen?.name || null,
+      ...(incluirResponsable ? { sucursal: r.sucursal?.name || null } : {}),
+      terminados: r.terminados ?? null,
+      cantidad_verificada: r.cantidad_verificada ?? null,
+      cantidad_ingresada: r.cantidad_ingresada ?? null,
+      pendiente_por_ingresar: pendienteIngreso,
+      envases_terminados: r.envases_terminados ?? null,
+      observaciones: r.observaciones || null,
+      ...(incluirResponsable ? { responsable: obtenerNombreResponsable(r) } : {})
+    };
+  });
+
+  const itemsRecortados = filtrados.slice(0, LIMITE_FILAS_IA);
+  let recortados = mapeados.slice(0, LIMITE_FILAS_IA);
+
+  if (incluirDetalle && recortados.length > 0) {
+    recortados = await enriquecerConDetalles(
+      recortados,
+      LIMITE_DETALLE,
+      async (reg) => {
+        if (reg.estado === 'pendiente' || !reg.sucursal_id) return null;
+        const det = await movimientosAlmacen.getByProduccionDamabrava(reg.id, reg.sucursal_id);
+        if (!det?.success) return null;
+        const activos = (det.data || []).filter((m) => m.estado !== 'anulado');
+        const listaIngresos = activos.map((m) => ({
+          codigo: m.codigo || null,
+          fecha: m.fecha || null,
+          cantidad: Array.isArray(m.productos)
+            ? m.productos.reduce((s, p) => s + (Number(p.cantidad) || 0), 0)
+            : 0,
+          observaciones: m.observaciones || null
+        }));
+        return {
+          cantidad_movimientos_ingreso: listaIngresos.length,
+          ...(incluirProductosLista !== false ? { movimientos_ingreso: listaIngresos } : {})
+        };
+      },
+      onProgress,
+      'Obteniendo ingresos de producción Damabrava'
+    );
+  }
+
+  const registrosLimpios = recortados.map(({ id, sucursal_id, ...resto }) => resto);
+  return adjuntarMetaAccion({
+    total_coincidencias: mapeados.length,
+    mostrados: registrosLimpios.length,
+    por_estado: resumirPorEstado(mapeados),
+    incluye_detalle_ingresos: Boolean(incluirDetalle),
+    rango_fecha: rangoInfo,
+    filtros_aplicados: filtros,
+    registros: registrosLimpios
+  }, 'registro_damabrava', itemsRecortados);
 };
 
 const METODOS_GET = {
@@ -654,9 +774,10 @@ const METODOS_GET = {
     }, 'producto_acopio', itemsRecortados);
   },
 
-  'movimientosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
+  'movimientosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     requerirBranchId(branchId);
-    const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
+    const searchLimpio = prepararSearchAlmacen(filtros.search);
+    const { filtroFecha, rangoInfo } = resolverRangoFechaConSearch(filtros.fecha, searchLimpio);
 
     let clienteId = null;
     if (filtros.cliente_nombre) {
@@ -681,7 +802,6 @@ const METODOS_GET = {
       clienteId = idsExactos.join(',');
     }
 
-    const terminoProducto = filtros.search ? limpiarTerminoBusquedaProducto(filtros.search) : null;
     const { items } = await paginarDe30En30(
       (page, limit) => movimientosAlmacen.getAll(
         branchId,
@@ -690,7 +810,7 @@ const METODOS_GET = {
         filtros.tipo || null,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
-        terminoProducto,
+        searchLimpio,
         clienteId,
         filtroFecha
       ),
@@ -734,6 +854,12 @@ const METODOS_GET = {
           const det = await movimientosAlmacen.getById(mov.id);
           if (!det?.success || !det.data) return null;
           const d = det.data;
+          const listaProductos = (d.productos || []).map((p) => ({
+            nombre: p.producto?.name || 'Producto',
+            cantidad: Number(p.cantidad) || 0,
+            precio_unitario: p.precio_unitario ?? p.precio ?? null,
+            subtotal: p.subtotal ?? p.total ?? null
+          }));
           return {
             codigo: d.codigo || mov.codigo || null,
             concepto: d.concepto || mov.concepto || null,
@@ -742,12 +868,8 @@ const METODOS_GET = {
             aumento: d.aumento ?? mov.aumento ?? null,
             tiene_deuda_asociada: Boolean(d.deudas && d.deudas.length > 0),
             tiene_pedido_relacionado: Boolean(d.tiene_pedido_relacionado),
-            productos: (d.productos || []).map((p) => ({
-              nombre: p.producto?.name || 'Producto',
-              cantidad: Number(p.cantidad) || 0,
-              precio_unitario: p.precio_unitario ?? p.precio ?? null,
-              subtotal: p.subtotal ?? p.total ?? null
-            }))
+            cantidad_productos: listaProductos.length,
+            ...(incluirProductosLista !== false ? { productos: listaProductos } : {})
           };
         },
         onProgress,
@@ -861,16 +983,17 @@ const METODOS_GET = {
     }, 'movimiento_acopio', itemsRecortados);
   },
 
-  'pedidosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
+  'pedidosAlmacen.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     requerirBranchId(branchId);
-    const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
+    const searchLimpio = prepararSearchAlmacen(filtros.search);
+    const { filtroFecha, rangoInfo } = resolverRangoFechaConSearch(filtros.fecha, searchLimpio);
 
     const { items } = await paginarDe30En30(
       (page, limit) => pedidosAlmacen.getAll(
         branchId,
         page,
         limit,
-        filtros.search || null,
+        searchLimpio,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
         null,
@@ -906,12 +1029,14 @@ const METODOS_GET = {
         async (ped) => {
           const det = await pedidosAlmacen.getProductos(ped.id);
           if (!det?.success) return null;
+          const listaProductos = (det.data || []).map((p) => ({
+            nombre: p.producto_almacen?.name || 'Producto',
+            cantidad: Number(p.cantidad) || 0,
+            precio: p.precio_unitario ?? p.precio ?? null
+          }));
           return {
-            productos: (det.data || []).map((p) => ({
-              nombre: p.producto_almacen?.name || 'Producto',
-              cantidad: Number(p.cantidad) || 0,
-              precio: p.precio_unitario ?? p.precio ?? null
-            }))
+            cantidad_productos: listaProductos.length,
+            ...(incluirProductosLista !== false ? { productos: listaProductos } : {})
           };
         },
         onProgress,
@@ -946,13 +1071,14 @@ const METODOS_GET = {
   'pedidosAcopio.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
     const empId = await requerirEmpresaId(empresaId, branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
+    const terminoProducto = filtros.search ? limpiarTerminoBusquedaProducto(filtros.search) : null;
 
     const { items } = await paginarDe30En30(
       (page, limit) => pedidosAcopio.getAll(
         empId,
         page,
         limit,
-        filtros.search || null,
+        terminoProducto,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
         null,
@@ -989,9 +1115,10 @@ const METODOS_GET = {
     }, 'pedido_acopio', itemsRecortados);
   },
 
-  'cotizaciones.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
+  'cotizaciones.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     requerirBranchId(branchId);
-    const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
+    const searchLimpio = prepararSearchAlmacen(filtros.search);
+    const { filtroFecha, rangoInfo } = resolverRangoFechaConSearch(filtros.fecha, searchLimpio);
 
     let clienteId = null;
     if (filtros.cliente_nombre) {
@@ -1023,7 +1150,7 @@ const METODOS_GET = {
         limit,
         filtros.estado || null,
         filtros.sort_order || 'fecha_desc',
-        filtros.search || null,
+        searchLimpio,
         clienteId,
         filtroFecha
       ),
@@ -1055,12 +1182,14 @@ const METODOS_GET = {
         async (cot) => {
           const det = await cotizaciones.getProductos(cot.id);
           if (!det?.success) return null;
+          const listaProductos = (det.data || []).map((p) => ({
+            nombre: p.producto?.name || 'Producto',
+            cantidad: Number(p.cantidad) || 0,
+            precio_unitario: p.precio_unitario ?? null
+          }));
           return {
-            productos: (det.data || []).map((p) => ({
-              nombre: p.producto?.name || 'Producto',
-              cantidad: Number(p.cantidad) || 0,
-              precio_unitario: p.precio_unitario ?? null
-            }))
+            cantidad_productos: listaProductos.length,
+            ...(incluirProductosLista !== false ? { productos: listaProductos } : {})
           };
         },
         onProgress,
@@ -1080,7 +1209,7 @@ const METODOS_GET = {
     }, 'cotizacion', items.slice(0, LIMITE_FILAS_IA));
   },
 
-  'conteos.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, onProgress }) => {
+  'conteos.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     requerirBranchId(branchId);
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
 
@@ -1118,13 +1247,15 @@ const METODOS_GET = {
         async (con) => {
           const det = await conteos.getDetalles(con.id);
           if (!det?.success) return null;
+          const listaDetalles = (det.data || []).map((d) => ({
+            producto: d.producto_almacen?.name || d.producto_acopio?.name || 'Producto',
+            sistema: d.sistema,
+            fisico: d.fisico,
+            justificacion: d.justificacion || null
+          }));
           return {
-            detalles: (det.data || []).map((d) => ({
-              producto: d.producto_almacen?.name || d.producto_acopio?.name || 'Producto',
-              sistema: d.sistema,
-              fisico: d.fisico,
-              justificacion: d.justificacion || null
-            }))
+            cantidad_detalles: listaDetalles.length,
+            ...(incluirProductosLista !== false ? { detalles: listaDetalles } : {})
           };
         },
         onProgress,
@@ -1380,7 +1511,7 @@ const METODOS_GET = {
     };
   },
 
-  'registrosProduccionDamabrava.getAll': async ({ filtros = {}, onProgress }) => {
+  'registrosProduccionDamabrava.getAll': async ({ branchId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     const { filtroFecha, rangoInfo } = resolverRangoFecha(filtros.fecha);
 
     const { items } = await paginarDe30En30(
@@ -1399,36 +1530,19 @@ const METODOS_GET = {
       'producción Damabrava'
     );
 
-    const registros = items.map((r) => ({
-      fecha: r.fecha,
-      fecha_verificado: r.fecha_verificado || null,
-      estado: r.estado,
-      proceso: r.proceso || null,
-      lote: r.lote ?? null,
-      microondas: r.microondas ?? null,
-      vencimiento: r.vencimiento || null,
-      producto: r.producto_almacen?.name || null,
-      sucursal: r.sucursal?.name || null,
-      terminados: r.terminados ?? null,
-      cantidad_verificada: r.cantidad_verificada ?? null,
-      cantidad_ingresada: r.cantidad_ingresada ?? null,
-      envases_terminados: r.envases_terminados ?? null,
-      observaciones: r.observaciones || null,
-      responsable: obtenerNombreResponsable(r)
-    }));
-
-    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
-    return adjuntarMetaAccion({
-      total_coincidencias: registros.length,
-      mostrados: itemsRecortados.length,
-      por_estado: resumirPorEstado(registros),
-      rango_fecha: rangoInfo,
-      filtros_aplicados: filtros,
-      registros: registros.slice(0, LIMITE_FILAS_IA)
-    }, 'registro_damabrava', itemsRecortados);
+    return procesarRegistrosProduccionDamabrava({
+      items,
+      branchId,
+      filtros,
+      incluirDetalle,
+      incluirProductosLista,
+      incluirResponsable: true,
+      rangoInfo,
+      onProgress
+    });
   },
 
-  'registrosProduccionDamabrava.getByUser': async ({ user, filtros = {}, onProgress }) => {
+  'registrosProduccionDamabrava.getByUser': async ({ branchId, user, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     if (!user?.id) {
       throw new Error('Se requiere la sesión del usuario para consultar Mi Producción.');
     }
@@ -1450,31 +1564,16 @@ const METODOS_GET = {
       'mi producción Damabrava'
     );
 
-    const registros = items.map((r) => ({
-      fecha: r.fecha,
-      fecha_verificado: r.fecha_verificado || null,
-      estado: r.estado,
-      proceso: r.proceso || null,
-      lote: r.lote ?? null,
-      microondas: r.microondas ?? null,
-      vencimiento: r.vencimiento || null,
-      producto: r.producto_almacen?.name || null,
-      terminados: r.terminados ?? null,
-      cantidad_verificada: r.cantidad_verificada ?? null,
-      cantidad_ingresada: r.cantidad_ingresada ?? null,
-      envases_terminados: r.envases_terminados ?? null,
-      observaciones: r.observaciones || null
-    }));
-
-    const itemsRecortados = items.slice(0, LIMITE_FILAS_IA);
-    return adjuntarMetaAccion({
-      total_coincidencias: registros.length,
-      mostrados: itemsRecortados.length,
-      por_estado: resumirPorEstado(registros),
-      rango_fecha: rangoInfo,
-      filtros_aplicados: filtros,
-      registros: registros.slice(0, LIMITE_FILAS_IA)
-    }, 'registro_damabrava', itemsRecortados);
+    return procesarRegistrosProduccionDamabrava({
+      items,
+      branchId,
+      filtros,
+      incluirDetalle,
+      incluirProductosLista,
+      incluirResponsable: false,
+      rangoInfo,
+      onProgress
+    });
   },
 
   'reglasProduccionDamabrava.getAll': async ({ branchId, empresaId, filtros = {}, onProgress }) => {
@@ -1518,7 +1617,7 @@ const METODOS_GET = {
     }, 'regla_damabrava', itemsRecortados);
   },
 
-  'pagosDamabrava.getAll': async ({ branchId, empresaId, filtros = {}, incluirDetalle = false, onProgress }) => {
+  'pagosDamabrava.getAll': async ({ branchId, empresaId, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
     const empId = await requerirEmpresaId(empresaId, branchId);
     const estadoFiltro = filtros.estado && filtros.estado !== 'todos' ? filtros.estado : null;
 
@@ -1560,15 +1659,17 @@ const METODOS_GET = {
         async (pago) => {
           const det = await pagosDamabrava.getRegistros(pago.id);
           if (!det?.success) return null;
+          const listaRegistros = (det.data || []).map((r) => ({
+            fecha: r.fecha || null,
+            estado: r.estado || null,
+            proceso: r.proceso || null,
+            producto: r.producto_almacen?.name || null,
+            terminados: r.terminados ?? null,
+            cantidad_verificada: r.cantidad_verificada ?? null
+          }));
           return {
-            registros_produccion: (det.data || []).map((r) => ({
-              fecha: r.fecha || null,
-              estado: r.estado || null,
-              proceso: r.proceso || null,
-              producto: r.producto_almacen?.name || null,
-              terminados: r.terminados ?? null,
-              cantidad_verificada: r.cantidad_verificada ?? null
-            }))
+            cantidad_registros_produccion: listaRegistros.length,
+            ...(incluirProductosLista !== false ? { registros_produccion: listaRegistros } : {})
           };
         },
         onProgress,
@@ -1588,13 +1689,27 @@ const METODOS_GET = {
   }
 };
 
+const limpiarCamposVacios = (obj) => {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined) continue;
+    out[k] = Array.isArray(v) ? v.map(limpiarCamposVacios) : v;
+  }
+  return out;
+};
+
 const existeMetodoGet = (metodoId) => Boolean(metodoId && Object.prototype.hasOwnProperty.call(METODOS_GET, metodoId));
 
-const ejecutarMetodoGet = async ({ metodoId, branchId, empresaId, user = null, filtros = {}, incluirDetalle = false, onProgress }) => {
+const ejecutarMetodoGet = async ({ metodoId, branchId, empresaId, user = null, filtros = {}, incluirDetalle = false, incluirProductosLista = true, onProgress }) => {
   if (!existeMetodoGet(metodoId)) {
     throw new Error(`El método GET "${metodoId}" no existe o no está autorizado.`);
   }
-  return METODOS_GET[metodoId]({ branchId, empresaId, user, filtros, incluirDetalle, onProgress });
+  const resultado = await METODOS_GET[metodoId]({ branchId, empresaId, user, filtros, incluirDetalle, incluirProductosLista, onProgress });
+  if (resultado && Array.isArray(resultado.registros)) {
+    resultado.registros = resultado.registros.map(limpiarCamposVacios);
+  }
+  return resultado;
 };
 
 module.exports = {

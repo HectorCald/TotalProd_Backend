@@ -1,6 +1,15 @@
 const { supabase } = require('../../../config/supabase');
 const deudas = require('../../deudas/deudas');
 const { aplicarFiltroFecha, obtenerFechaBolivia, calcularResumenAnualPorMes, sumarPorMetodoEnRango } = require('../../../utils/fechaRangeHelper');
+const {
+    buildOrIlikePattern,
+    isPositiveIntegerSearch,
+    getEmpresaContextBySucuId,
+    findMatchingProductIds,
+    findMatchingBranchScopedIds,
+    addIdInFilter,
+    fetchUnionSearch
+} = require('../../../utils/almacenSearchHelper');
 
 class movimientosAlmacen {
 
@@ -8,106 +17,128 @@ class movimientosAlmacen {
     static async getAll(sucuId, page = 1, limit = 30, tipo = null, estado = null, ordenamiento = 'fecha_desc', search = null, clienteId = null, filtroFecha = null) {
         try {
             const offset = (page - 1) * limit;
-
-            let query = supabase
-                .from('movimientos_almacen')
-                .select(`
-                    *,
-                    cliente:clients(id, name),
-                    proveedor:suppliers(id, name),
-                    precio:prices_types(id, name),
-                    sucursal:sucu_id(id, name),
-                    user:user_id(id, first_name, last_name),
-                    personal:personal_id(id, first_name, last_name)
-                `, { count: 'estimated' })
-                .eq('sucu_id', sucuId);
-
-            // Si hay búsqueda por nombre de producto, prefiltrar por IDs de movimientos que tengan ese producto en el detalle
-            let movimientosIdsFiltrados = null;
-            if (search && search.trim() !== '') {
-                const term = `%${search}%`;
-                // 1) Buscar productos por nombre en products_almacen
-                const { data: productosMatches, error: prodErr } = await supabase
-                    .from('products_almacen')
-                    .select('id, name')
-                    .ilike('name', term);
-                if (prodErr) {
-                    console.error('[MovAlmacenModel.getAll] products search error =>', prodErr);
-                } else {
-                    const productIds = (productosMatches || []).map(p => p.id);
-                    console.log('[MovAlmacenModel.getAll] products search =>', { term, productIds: productIds.length });
-                    if (productIds.length === 0) {
-                        return {
-                            success: true,
-                            data: [],
-                            pagination: { total: 0, page, limit, hasNextPage: false }
-                        };
-                    }
-                    // 2) Buscar en detalle movimientos que contengan esos productos
-                    const { data: detalleMatches, error: detalleErr } = await supabase
-                        .from('movimiento_almacen_producto')
-                        .select('movimiento_almacen_id')
-                        .in('producto_almacen_id', productIds);
-                    if (detalleErr) {
-                        console.error('[MovAlmacenModel.getAll] detalle match error =>', detalleErr);
-                    } else {
-                        movimientosIdsFiltrados = Array.from(new Set((detalleMatches || []).map(d => d.movimiento_almacen_id)));
-                        console.log('[MovAlmacenModel.getAll] detalle IDs =>', { ids: movimientosIdsFiltrados.length });
-                        if (movimientosIdsFiltrados.length === 0) {
-                            return {
-                                success: true,
-                                data: [],
-                                pagination: { total: 0, page, limit, hasNextPage: false }
-                            };
-                        }
-                        query = query.in('id', movimientosIdsFiltrados);
-                    }
-                }
-            }
-
-            // Aplicar filtro de tipo si se proporciona
-            if (tipo) {
-                query = query.eq('type', tipo);
-            }
-
-            // Aplicar filtro de estado si se proporciona
-            if (estado) {
-                query = query.eq('estado', estado);
-            }
-
-            // Aplicar filtro de cliente si se proporciona (soporta un ID o múltiples separados por coma)
-            if (clienteId) {
-                const clienteIds = String(clienteId)
-                    .split(',')
-                    .map(id => id.trim())
-                    .filter(Boolean);
-                if (clienteIds.length > 1) {
-                    query = query.in('cliente_id', clienteIds);
-                } else if (clienteIds.length === 1) {
-                    query = query.eq('cliente_id', clienteIds[0]);
-                }
-            }
-
-            // Aplicar filtro de fecha si se proporciona (incluyendo el día completo en zona horaria local)
-            query = aplicarFiltroFecha(query, 'fecha', filtroFecha);
-
-            // Aplicar ordenamiento
             const ascending = ordenamiento === 'fecha_asc';
-            query = query.order('fecha', { ascending });
+            const searchTerm = typeof search === 'string' ? search.trim() : '';
 
-            const { data: movimientos, error, count } = await query.range(offset, offset + limit - 1);
+            const selectFields = `
+                *,
+                cliente:clients(id, name),
+                proveedor:suppliers(id, name),
+                precio:prices_types(id, name),
+                sucursal:sucu_id(id, name),
+                user:user_id(id, first_name, last_name),
+                personal:personal_id(id, first_name, last_name)
+            `;
 
-            if (error) {
-                return { success: false, message: 'Error al obtener movimientos', error };
+            const applyBaseFilters = (baseQuery) => {
+                let q = baseQuery.eq('sucu_id', sucuId);
+
+                if (tipo) {
+                    q = q.eq('type', tipo);
+                }
+
+                if (estado) {
+                    q = q.eq('estado', estado);
+                }
+
+                if (clienteId) {
+                    const clienteIds = String(clienteId)
+                        .split(',')
+                        .map(id => id.trim())
+                        .filter(Boolean);
+                    if (clienteIds.length > 1) {
+                        q = q.in('cliente_id', clienteIds);
+                    } else if (clienteIds.length === 1) {
+                        q = q.eq('cliente_id', clienteIds[0]);
+                    }
+                }
+
+                return aplicarFiltroFecha(q, 'fecha', filtroFecha);
+            };
+
+            let movimientos = [];
+            let totalCount = 0;
+            let hasNextPage = false;
+
+            if (searchTerm) {
+                const { branchIds } = await getEmpresaContextBySucuId(supabase, sucuId);
+                const [productIds, clienteMatches, proveedorMatches] = await Promise.all([
+                    findMatchingProductIds(supabase, searchTerm),
+                    findMatchingBranchScopedIds(supabase, 'clients', searchTerm, branchIds),
+                    findMatchingBranchScopedIds(supabase, 'suppliers', searchTerm, branchIds)
+                ]);
+
+                const pattern = buildOrIlikePattern(searchTerm);
+                const wildcardPattern = buildOrIlikePattern(searchTerm, { wildcard: true });
+                const orFilters = [];
+                const extraInFilters = [];
+
+                if (isPositiveIntegerSearch(searchTerm)) {
+                    orFilters.push(`numero_orden.eq.${Number(searchTerm)}`);
+                }
+
+                orFilters.push(
+                    `codigo.ilike.${pattern}`,
+                    `concepto.ilike.${wildcardPattern}`,
+                    `observaciones.ilike.${wildcardPattern}`,
+                    `metodo_pago.ilike.${wildcardPattern}`
+                );
+
+                addIdInFilter(orFilters, extraInFilters, 'cliente_id', clienteMatches);
+                addIdInFilter(orFilters, extraInFilters, 'proveedor_id', proveedorMatches);
+
+                const searchResult = await fetchUnionSearch({
+                    supabase,
+                    table: 'movimientos_almacen',
+                    selectString: selectFields,
+                    detailRelation: {
+                        table: 'movimiento_almacen_producto',
+                        column: 'producto_almacen_id'
+                    },
+                    applyBaseFilters,
+                    orderBy: 'fecha',
+                    ascending,
+                    page,
+                    limit,
+                    orFilters,
+                    extraInFilters,
+                    productIds
+                });
+
+                if (searchResult.error) {
+                    return { success: false, message: 'Error al obtener movimientos', error: searchResult.error };
+                }
+
+                movimientos = searchResult.data;
+                totalCount = searchResult.total;
+                hasNextPage = searchResult.hasNextPage;
+            } else {
+                const query = applyBaseFilters(
+                    supabase
+                        .from('movimientos_almacen')
+                        .select(selectFields, { count: 'estimated' })
+                )
+                    .order('fecha', { ascending })
+                    .order('id', { ascending: false })
+                    .range(offset, offset + limit - 1);
+
+                const { data, error, count } = await query;
+
+                if (error) {
+                    return { success: false, message: 'Error al obtener movimientos', error };
+                }
+
+                movimientos = data || [];
+                totalCount = count || 0;
+                hasNextPage = totalCount > offset + limit;
             }
 
-            // Si no hay movimientos, retornar array vacío
             if (!movimientos || movimientos.length === 0) {
                 return {
                     success: true,
                     data: [],
                     pagination: {
-                        total: count || 0,
+                        total: totalCount,
                         page,
                         limit,
                         hasNextPage: false
@@ -131,10 +162,10 @@ class movimientosAlmacen {
                 success: true,
                 data: movimientosMapeados,
                 pagination: {
-                    total: search ? movimientosMapeados.length : count,
+                    total: totalCount,
                     page,
                     limit,
-                    hasNextPage: search ? false : count > offset + limit
+                    hasNextPage
                 }
             };
 

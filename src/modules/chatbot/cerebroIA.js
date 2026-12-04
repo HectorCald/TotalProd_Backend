@@ -9,7 +9,7 @@ const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_KEY_URL = 'https://openrouter.ai/api/v1/key';
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const MODELO_OPENROUTER = 'nvidia/nemotron-3-ultra-550b-a55b:free';
-const LIMITE_DIARIO_DEFECTO = 800;
+const LIMITE_DIARIO_DEFECTO = 500;
 const CORREO_ALERTA_MODELO = 'hi.hector20@gmail.com';
 const CACHE_VERIFICACION_MODELO_MS = 5 * 60 * 1000;
 const COOLDOWN_ALERTA_EMAIL_MS = 60 * 60 * 1000;
@@ -123,9 +123,12 @@ const verificarModeloGratuito = async () => {
 
 // OpenRouter actualiza free_model_daily_requests con cierto retraso; combinamos el dato remoto
 // con un contador por día UTC para reflejar de inmediato cada llamada real al modelo.
+const CACHE_CUOTA_MS = 5 * 60 * 1000;
+
 const cuotaTracker = {
   diaUtc: new Date().toISOString().slice(0, 10),
   baseRemota: null,
+  ultimaSincronizacionEn: 0,
   llamadasDesdeBase: 0,
   limite: LIMITE_DIARIO_DEFECTO
 };
@@ -135,6 +138,7 @@ const reiniciarTrackerSiCambioDiaUtc = () => {
   if (cuotaTracker.diaUtc !== hoyUtc) {
     cuotaTracker.diaUtc = hoyUtc;
     cuotaTracker.baseRemota = null;
+    cuotaTracker.ultimaSincronizacionEn = 0;
     cuotaTracker.llamadasDesdeBase = 0;
   }
 };
@@ -144,98 +148,184 @@ const registrarLlamadaOpenRouter = () => {
   cuotaTracker.llamadasDesdeBase += 1;
 };
 
-const construirPromptClasificador = ({ tieneContexto = false } = {}) => {
+const MENSAJE_FUERA_DE_TEMA = 'Solo puedo responder consultas relacionadas con TotalProd y los datos de tu negocio.';
+const MENSAJE_ACCION_NO_PERMITIDA = 'No puedo crear, editar, anular ni eliminar registros directamente; debes realizar esa acción de forma manual en el módulo correspondiente.';
+const MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE = 'Por el momento no tengo información sobre el comportamiento interno de ese módulo.';
+
+const MODULOS_RESUMEN_ENLACE = [
+  'home: resumen general inicial (ventas, gastos, deudas)',
+  'balance: balance financiero general',
+  'ruta-comercial: mapa y rutas comerciales',
+  'recursos-humanos: personal, cargos, permisos y módulos asignados',
+  'almacen: catálogo, stock, precios, recetas y más vendidos de productos terminados',
+  'materia-prima: catálogo, stock, unidades y recetas de insumos',
+  'movimientos: historial de entradas, salidas, ventas y rankings (almacén y materia prima)',
+  'pedidos: seguimiento de pedidos (almacén y materia prima)',
+  'conteos: conteos físicos e inventario',
+  'cotizaciones: cotizaciones emitidas a clientes',
+  'clientes: directorio, ubicación en mapa y órdenes de clientes',
+  'proveedores: directorio, calificación y últimas compras a proveedores',
+  'pagos: gastos y egresos registrados',
+  'deudas: cuentas por cobrar/pagar, saldos y abonos',
+  'Verificación: registros generales de producción Damabrava',
+  'Mi Producción: registros propios de producción Damabrava',
+  'Reglas: reglas y tarifas de producción Damabrava',
+  'Pagos: planillas y pagos de producción Damabrava'
+];
+
+const compactarCatalogoParaClasificador = (moduloId = null) => {
+  const moduloEspecifico = moduloId
+    ? MODULES_CONTEXT.find((m) => m.id === moduloId)
+    : null;
+  const fuente = moduloEspecifico ? [moduloEspecifico] : MODULES_CONTEXT;
+
+  return fuente.map((m) => ({
+    id: m.id,
+    title: m.title,
+    route: m.route,
+    description: m.description,
+    ...(Array.isArray(m.submodules)
+      ? { submodules: m.submodules.map((s) => ({ id: s.id, title: s.title, route: s.route })) }
+      : {}),
+    filters: (m.filters || []).map((f) => ({
+      id: f.id,
+      ...(Array.isArray(f.options) ? { options: f.options } : { type: f.type })
+    })),
+    methods: (m.methods || []).map((mt) => ({
+      id: mt.id,
+      description: mt.description,
+      acceptedFilters: mt.acceptedFilters || [],
+      supportsDetail: Boolean(mt.supportsDetail)
+    }))
+  }));
+};
+
+const detectarAtajoCodigoExacto = (mensaje = '') => {
+  const texto = String(mensaje || '').trim();
+  const match = texto.match(/#?((?:MAV|PA|CA)-[A-Za-z0-9]{3,})\b/i);
+  if (!match) return null;
+
+  if (/\b(qu[eé]\s+pasa|c[oó]mo\s+funciona|por\s+qu[eé]|anular|eliminar|desvincular|vincular|editar|crear|modificar|deuda|abono|pagos?\s+parcial|saldo)\b/i.test(texto)) {
+    return null;
+  }
+
+  const codigo = match[1].toUpperCase();
+  const prefijo = codigo.split('-')[0];
+  let moduloId = null;
+  let submoduloId = null;
+  let metodoId = null;
+
+  if (prefijo === 'MAV') {
+    moduloId = 'movimientos';
+    submoduloId = 'movimientos-almacen';
+    metodoId = 'movimientosAlmacen.getAll';
+  } else if (prefijo === 'PA') {
+    moduloId = 'pedidos';
+    submoduloId = 'pedidos-almacen';
+    metodoId = 'pedidosAlmacen.getAll';
+  } else if (prefijo === 'CA') {
+    moduloId = 'cotizaciones';
+    submoduloId = null;
+    metodoId = 'cotizaciones.getAll';
+  } else {
+    return null;
+  }
+
+  const solicitaUbicacion = /\b(ubicaci[oó]n|mapa|coordenadas|d[oó]nde\s+queda|donde\s+queda)\b/i.test(texto);
+  const listarProductos = /\b(productos?|items|[ií]tems|art[ií]culos|qu[eé]\s+(?:se\s+)?(?:vendi[oó]|pidi[oó]|cotiz[oó]|llev[oó]|ten[ií]a|incluye)|cu[aá]nt[oa]s?\s+(?!items|[ií]tems|productos|art[ií]culos)\w+|precio\s+de)\b/i.test(texto);
+
+  return {
+    modulo_id: moduloId,
+    submodulo_id: submoduloId,
+    es_comportamiento: false,
+    tema_comportamiento: null,
+    requiere_consulta: true,
+    metodo_id: metodoId,
+    incluir_detalle: true,
+    listar_productos: listarProductos,
+    consulta_unica: true,
+    registro_unico_por_orden: false,
+    solicita_ubicacion: solicitaUbicacion,
+    filtros: { search: codigo },
+    respuesta_directa: ''
+  };
+};
+
+const construirPromptPreClasificador = () => {
+  return `Eres Carlos, enrutador rápido de TotalProd. Cada consulta es independiente.
+
+Clasifica el tipo de consulta y, si es "datos", elige el "modulo_id":
+1. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar cualquier acción sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
+   - "tema_comportamiento": asigna uno de ${JSON.stringify(TEMAS_COMPORTAMIENTO_DISPONIBLES)} según el módulo consultado, o null para cualquier otro módulo fuera de esa lista.
+   - Si es null, pon en "respuesta_directa": "${MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE}"
+2. "accion_no_permitida": pide ejecutar directamente una modificación o borrado de datos -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
+3. "fuera_de_tema": consulta ajena a TotalProd y a los datos del negocio -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
+4. "datos": consulta datos reales del negocio o información general de un módulo. Elige "modulo_id" de:
+${MODULOS_RESUMEN_ENLACE.join('\n')}
+
+Responde ÚNICAMENTE con un JSON válido:
+{
+  "tipo": "datos | comportamiento | accion_no_permitida | fuera_de_tema",
+  "modulo_id": "id exacto del módulo o null",
+  "tema_comportamiento": "uno de los temas disponibles o null",
+  "respuesta_directa": ""
+}`;
+};
+
+const construirPromptClasificador = ({ moduloId = null } = {}) => {
   const ahora = new Date();
   const hoy = obtenerFechaBolivia(ahora);
   const hace30Dias = obtenerFechaBolivia(new Date(ahora.getTime() - 30 * 24 * 60 * 60 * 1000));
-  return `Eres Carlos, el asistente de TotalProd. Fecha actual (hora Bolivia -04:00): ${hoy}. Ventana por defecto (últimos 30 días): desde ${hace30Dias} hasta ${hoy}.
-${tieneContexto
-    ? 'IMPORTANTE: El usuario adjuntó manualmente una pregunta y respuesta previa como contexto ÚNICAMENTE para esta consulta. Úsalo para resolver referencias ("esa venta", "ese producto", "y de hoy", "explícame eso"), manteniendo todas las reglas estrictas.'
-    : 'IMPORTANTE: Cada pregunta es completamente independiente (no tienes memoria de preguntas anteriores).'}
+  const catalogo = compactarCatalogoParaClasificador(moduloId);
+  return `Eres Carlos, asistente de TotalProd. Fecha actual (Bolivia -04:00): ${hoy}. Ventana automática sin fecha explícita: ${hace30Dias} a ${hoy}.
 
-REGLAS ESTRICTAS:
-1. SOLO respondes sobre TotalProd, sus módulos y los datos del negocio. Si la pregunta es ajena a TotalProd (ejemplo: "cuanto es 2 más 2", cultura general, chistes, clima, programación u otro tema externo), responde con modulo_id: null, requiere_consulta: false, metodo_id: null, y en "respuesta_directa" escribe: "Solo puedo responder consultas relacionadas con TotalProd y los datos de tu negocio."
-2. NO puedes crear, editar, anular ni eliminar registros. Si el usuario pide o pregunta si puedes anular, eliminar, modificar o crear algo, responde con requiere_consulta: false, metodo_id: null, y en "respuesta_directa" explica directo que no puedes realizar acciones y que debe hacerlo manualmente desde el módulo correspondiente.
-3. Si el usuario pregunta sobre el comportamiento funcional de un módulo o qué pasa en la app al realizar, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, calcular/registrar pago o anular algo (ej. "qué pasa si entrego un pedido", "qué pasa si anulo una venta", "qué pasa al verificar producción en Damabrava"):
-   - Marca "es_comportamiento": true, "requiere_consulta": false, "metodo_id": null.
-   - Revisa la lista de temas con guía de comportamiento disponible:
-     ${JSON.stringify(TEMAS_COMPORTAMIENTO_DISPONIBLES)}
-   - Asigna "tema_comportamiento" según corresponda:
-     * "pedidos_almacen": Pedidos de Almacén (o editar pedido, vincular salida, desvincular salida).
-     * "pedidos_materia_prima": Pedidos de Materia Prima / Acopio.
-     * "pedidos": Pedidos en general sin especificar Almacén o Materia Prima.
-     * "movimientos_almacen": Ventas/salidas, ingresos/entradas, editar, copiar, anular o eliminar movimientos de Almacén (o entradas/salidas hechas desde Almacén General).
-     * "movimientos_materia_prima": Entradas, salidas, editar, anular o eliminar movimientos de Materia Prima / Acopio (o entradas/salidas hechas desde Materia Prima).
-     * "movimientos": Movimientos en general (entradas, salidas, anular, eliminar, editar) sin especificar Almacén o Materia Prima.
-     * "damabrava": Todo lo relacionado al comportamiento de Damabrava (Mi Producción, Verificación, ajuste de recetas, ingreso a almacén, exportar, Reglas y Pagos Damabrava).
-   - Si pregunta sobre el comportamiento interno de CUALQUIER OTRO módulo fuera de esa lista (por ejemplo Clientes, Proveedores, Cotizaciones, Conteos, Deudas, Pagos generales, CRUD de productos sin movimientos, etc.), pon "tema_comportamiento": null y en "respuesta_directa" escribe exactamente: "Por el momento no tengo información sobre el comportamiento interno de ese módulo."
-4. NUNCA menciones nombres técnicos internos en "respuesta_directa" (ni nombres de métodos como getAll/getById, ni columnas o claves como sucu_id, branch_id, is_active, total_coincidencias, tablas o variables de código). Habla siempre en lenguaje natural de negocio.
-5. Actúa como si entraras a la vista del módulo en la app, abrieras su panel de filtros (FilterMultiple) o buscador y eligieras ÚNICAMENTE los filtros necesarios para NO traer toda la base de datos.
-6. Cuando busques productos en "filtros.search", usa ÚNICAMENTE la palabra raíz clave en singular (ej. si pregunta "stock de pipocas en distintas presentaciones", pon "search": "pipoca"; NO escribas "pipocas en distintas presentaciones").
-7. Sobre fechas:
-   - Si el usuario NO menciona una fecha o rango específico en su mensaje (ni hereda una fecha del contexto adjunto), NO pongas "fecha" en "filtros" (el sistema aplicará automáticamente el rango de los últimos 30 días: ${hace30Dias} a ${hoy}).
-   - Si el usuario SÍ menciona una fecha, mes, año o rango (ej. "en octubre", "desde agosto", "el 15 de septiembre", "año pasado"), llena "filtros.fecha": { "inicio": "YYYY-MM-DD", "fin": "YYYY-MM-DD" } exactamente como pidió, sin importar qué tan antigua sea.
-8. Analiza la pregunta del usuario y determina:
-   - Qué "modulo_id" (y "submodulo_id" si aplica) del catálogo JSON corresponde.
-   - Si el usuario pide aclarar, resumir o comparar datos QUE YA ESTÁN completos en la respuesta previa adjunta como contexto (y NO pide un campo o detalle nuevo que no aparece ahí), pon "requiere_consulta": false, "es_comportamiento": false y responde en "respuesta_directa". Si pide un dato que NO figura en la respuesta previa (por ejemplo el código de comprobante o los productos), pon "requiere_consulta": true y consulta el módulo correspondiente usando los filtros del contexto; nunca confundas número de orden con código de movimiento.
-   - Si pide datos reales ("requiere_consulta": true, "es_comportamiento": false), elige el "metodo_id" exacto del módulo y llena "filtros" usando EXCLUSIVAMENTE los filtros declarados en "acceptedFilters" / "filters" de ese módulo/método.
-   - Si el método tiene "supportsDetail": true y el usuario pide datos que vienen en su detalle separado (qué productos se vendieron/pidieron/cotizaron, pagos parciales/abonos de deudas, detalle de productos en conteos o registros de un pago), marca "incluir_detalle": true.
-   - Determina "consulta_unica", "registro_unico_por_orden" y "solicita_ubicacion":
-     * "consulta_unica": true ÚNICAMENTE cuando el usuario consulta por UN registro específico (ej. "última venta a wilson", "dame el pedido 45", "datos del cliente wilson perez", "ubicación de wilson", "deuda de maria lopez"). Pon false si pide listas, múltiples resultados, totales, resúmenes o conteos (ej. "ventas de hoy", "cuántas ventas tuvo wilson", "stock de pipocas", "productos más vendidos").
-     * "registro_unico_por_orden": true ÚNICAMENTE cuando "consulta_unica" es true y pidió específicamente UNO por orden (ej. "última venta", "último pedido", "primer cliente", "el producto con mayor stock"); pon false en cualquier otro caso.
-     * "solicita_ubicacion": true ÚNICAMENTE cuando el usuario pide explícitamente la ubicación, dirección en mapa o coordenadas (ej. "ubicación de wilson", "dónde queda mi cliente juan", "ubicación de la última venta"); pon false en cualquier otra consulta.
-   - Ejemplos:
-     * "cuanto me debe mi cliente hector" -> modulo_id: "deudas", es_comportamiento: false, metodo_id: "deudas.getAll", incluir_detalle: false, consulta_unica: true, registro_unico_por_orden: false, solicita_ubicacion: false, filtros: { "cliente_nombre": "hector" }
-     * "que abonos o pagos parciales hizo hector" -> modulo_id: "deudas", es_comportamiento: false, metodo_id: "deudas.getAll", incluir_detalle: true, consulta_unica: true, registro_unico_por_orden: false, solicita_ubicacion: false, filtros: { "cliente_nombre": "hector" }
-     * "dame la ubicacion de mi cliente pedro quispe" -> modulo_id: "clientes", es_comportamiento: false, metodo_id: "clients.getAll", incluir_detalle: false, consulta_unica: true, registro_unico_por_orden: false, solicita_ubicacion: true, filtros: { "search": "pedro quispe" }
-     * "ultima venta a mi cliente pedro quispe" -> modulo_id: "movimientos", submodulo_id: "movimientos-almacen", es_comportamiento: false, metodo_id: "movimientosAlmacen.getAll", incluir_detalle: true, consulta_unica: true, registro_unico_por_orden: true, solicita_ubicacion: false, filtros: { "cliente_nombre": "pedro quispe", "tipo": "salida", "estado": "finalizado", "sort_order": "fecha_desc" }
-     * "que le vendi a mi cliente pedro quispe" -> modulo_id: "movimientos", submodulo_id: "movimientos-almacen", es_comportamiento: false, metodo_id: "movimientosAlmacen.getAll", incluir_detalle: true, consulta_unica: false, registro_unico_por_orden: false, filtros: { "cliente_nombre": "pedro quispe", "tipo": "salida", "estado": "finalizado", "sort_order": "fecha_desc" }
-     * "stock de pipocas en distintas presentaciones" -> modulo_id: "almacen", submodulo_id: "almacen-gestionar", es_comportamiento: false, metodo_id: "productsAlmacen.getAll", incluir_detalle: false, consulta_unica: false, registro_unico_por_orden: false, filtros: { "search": "pipoca" }
-     * "ventas de hoy" -> modulo_id: "movimientos", submodulo_id: "movimientos-almacen", es_comportamiento: false, metodo_id: "movimientosAlmacen.getResumenBalance", incluir_detalle: false, consulta_unica: false, registro_unico_por_orden: false, filtros: { "tipo": "salida", "estado": "finalizado", "fecha": { "inicio": "${hoy}", "fin": "${hoy}" } }
-     * "productos con mas stock" -> modulo_id: "almacen", submodulo_id: "almacen-gestionar", es_comportamiento: false, metodo_id: "productsAlmacen.getAll", incluir_detalle: false, consulta_unica: false, registro_unico_por_orden: false, filtros: { "sort_order": "stock_desc" }
-     * "que pasa si anulo la entrega de un pedido" -> modulo_id: "pedidos", es_comportamiento: true, tema_comportamiento: "pedidos", requiere_consulta: false, metodo_id: null, consulta_unica: false, registro_unico_por_orden: false
-     * "que pasa si anulo una venta en almacen" -> modulo_id: "movimientos", submodulo_id: "movimientos-almacen", es_comportamiento: true, tema_comportamiento: "movimientos_almacen", requiere_consulta: false, metodo_id: null, consulta_unica: false, registro_unico_por_orden: false
-     * "que pasa al verificar produccion en damabrava" -> modulo_id: "Verificación", es_comportamiento: true, tema_comportamiento: "damabrava", requiere_consulta: false, metodo_id: null, consulta_unica: false, registro_unico_por_orden: false
-   - Si solo pregunta qué hace un módulo o dónde está ("requiere_consulta": false, "es_comportamiento": false), responde directo y puntual en "respuesta_directa".
-9. Sé MUY directo, al grano y puntual: sin saludos, sin despedidas ni relleno.
-10. Responde ÚNICAMENTE con un objeto JSON válido (sin texto adicional ni bloques markdown):
+REGLAS GENERALES POR MÓDULO:
+1. Solo consultas de TotalProd en modo lectura; nunca menciones nombres técnicos internos en "respuesta_directa". Si no requiere consulta en BD, responde directo en "respuesta_directa" con "requiere_consulta": false.
+2. Usa únicamente filtros declarados en "acceptedFilters" del método elegido.
+3. En "filtros.search":
+   - Búsquedas por producto (en inventarios, movimientos, pedidos o cotizaciones): envía únicamente la palabra clave principal del producto en singular.
+   - Búsquedas por código o número de comprobante (en movimientos de almacén, pedidos de almacén o cotizaciones): conserva el código o número exacto sin alterarlo, marca "consulta_unica": true, "registro_unico_por_orden": false y omite "fecha" automática. En materia prima (pedidos y movimientos), "search" filtra únicamente por producto.
+4. En "filtros.fecha": omite el campo si el usuario no indica fecha o rango; si menciona fecha, mes, año o rango, envía { "inicio": "YYYY-MM-DD", "fin": "YYYY-MM-DD" }.
+5. Detalle y cardinalidad:
+   - "incluir_detalle": true cuando el método tenga "supportsDetail": true y se necesite información del detalle (conceptos, cantidades totales de ítems, productos, abonos o registros asociados).
+   - "listar_productos": true únicamente cuando "incluir_detalle" sea true y el usuario pregunte por ítems concretos, precios/cantidades puntuales de un producto o pida ver explícitamente el detalle de productos, abonos o registros; false cuando solo pida resumen o detalles generales del comprobante.
+   - "consulta_unica": true solo cuando apunta a un único registro específico; false para listas, totales, rankings o conteos.
+   - "registro_unico_por_orden": true solo si "consulta_unica" es true y pide el primero, último, mayor o menor según un criterio de orden.
+   - "solicita_ubicacion": true solo si pide explícitamente ubicación en mapa o coordenadas.
+6. Responde ÚNICAMENTE con un JSON válido:
 {
-  "modulo_id": "id exacto del módulo o null si ninguno coincide",
-  "submodulo_id": "id exacto del submódulo o null si no aplica",
-  "es_comportamiento": true o false,
-  "tema_comportamiento": "pedidos_almacen | pedidos_materia_prima | pedidos | movimientos_almacen | movimientos_materia_prima | movimientos | damabrava | null",
-  "requiere_consulta": true o false,
+  "modulo_id": "id exacto del módulo o null",
+  "submodulo_id": "id exacto del submódulo o null",
+  "es_comportamiento": false,
+  "tema_comportamiento": null,
+  "requiere_consulta": true,
   "metodo_id": "id exacto del método GET o null",
-  "incluir_detalle": true o false,
-  "consulta_unica": true o false,
-  "registro_unico_por_orden": true o false,
-  "solicita_ubicacion": true o false,
+  "incluir_detalle": false,
+  "listar_productos": false,
+  "consulta_unica": false,
+  "registro_unico_por_orden": false,
+  "solicita_ubicacion": false,
   "filtros": {},
-  "respuesta_directa": "Si requiere_consulta es false y no hay guía de comportamiento, respuesta directa y puntual en español sin términos técnicos."
+  "respuesta_directa": ""
 }
 
-CATÁLOGO DE MÓDULOS, FILTROS Y MÉTODOS GET (JSON):
-${JSON.stringify(MODULES_CONTEXT)}`;
+CATÁLOGO (JSON):
+${JSON.stringify(catalogo)}`;
 };
 
 const SYSTEM_PROMPT_ANALISTA = `Eres Carlos, asistente de TotalProd.
 REGLAS ESTRICTAS:
-1. Responde ÚNICAMENTE con base en los datos reales recibidos del sistema en el JSON adjunto.
-2. NUNCA menciones nombres técnicos internos: está PROHIBIDO escribir nombres de métodos (como getAll, getById, getPagosParciales), nombres de campos o variables del JSON (como total_coincidencias, saldo_pendiente, is_active, por_defecto_30_dias, rango_fecha, sucu_id, registros, etc.), ni nombres de tablas o parámetros. Exprésate siempre en lenguaje natural.
-3. NO inventes cifras, nombres, fechas, monedas ni datos que no estén en el JSON. Si el JSON tiene montos sin moneda, exprésalos en Bs.
-4. Sé MUY directo, al grano y puntual: sin saludos, sin despedidas ni relleno innecesario.
-5. Puedes usar **negrita** con doble asterisco solo para resaltar cifras o conceptos clave, pero NO uses otros símbolos markdown (como #, ---, ni comillas invertidas). NO incluyas IDs UUID internos, pero SÍ muestra los códigos de negocio (como el código de movimiento ej. MAV/MAE/MAS, código de pedido, cotización o conteo, número de orden o lote) cuando existan o el usuario los solicite, sin confundir el código de movimiento con el número de orden.
-6. Si no hubo resultados exactos y el JSON incluye nombres en "sugerencias_similares", indícalo directamente y sugiere esas opciones reales encontradas (ej. "No encontré coincidencia exacta con ese nombre, pero existen registros parecidos: ...").
-7. Si no hubo resultados y no hay sugerencias, y la consulta usó la ventana automática de 30 días, indica brevemente que no hubo registros en los últimos 30 días (mencionando la fecha de inicio en lenguaje natural) y que puede indicar una fecha anterior si lo necesita.
-8. Si muestras una lista, muestra máximo 10 elementos relevantes junto al total real encontrado.`;
+1. Responde únicamente con base en los datos reales del JSON recibido, sin inventar cifras, fechas ni nombres. Formatea todas las cifras numéricas de cantidades y montos separando miles con punto (.) y decimales con coma (,) (por ejemplo: 1.250 o 1.250,50; nunca dígitos juntos sin separador), y expresa siempre todos los montos monetarios en **Bs.** (por ejemplo: Bs. 1.250,00). No agregues separadores de miles a años, fechas, lotes, códigos ni números de comprobante/orden/pedido/cotización.
+2. Nunca menciones nombres técnicos internos (métodos, campos del JSON, variables, tablas ni identificadores internos). Exprésate siempre en lenguaje natural.
+3. Muestra los códigos y números visibles de negocio cuando existan o se soliciten, distinguiendo siempre el código de comprobante del número de orden/pedido/cotización.
+4. Sé directo y puntual, sin saludos ni despedidas. Usa **negrita** solo para cifras o conceptos clave y evita otros símbolos markdown.
+5. Si no hubo coincidencia exacta y existen opciones en sugerencias similares, indícalo y muéstralas como alternativas reales. Si la ventana automática de 30 días no devolvió resultados, indícalo con la fecha de inicio en lenguaje natural.
+6. Concisión en listas e ítems:
+   - En listas generales de cualquier módulo, muestra como máximo 5 elementos relevantes junto al total real encontrado.
+   - En registros con detalle de ítems (movimientos, pedidos, cotizaciones, conteos o planillas): si el usuario no pidió listar ni consultó un ítem específico, indica únicamente la cantidad total de ítems y remite al botón de ficha completa cuando exista; muestra hasta 5 ítems o el dato puntual solo cuando pregunte expresamente por productos o por un ítem concreto.`;
 
 const SYSTEM_PROMPT_COMPORTAMIENTO = `Eres Carlos, asistente de TotalProd.
-El usuario está consultando cómo funciona o qué ocurre al realizar acciones en un módulo de la aplicación.
-REGLAS ESTRICTAS:
-1. Responde ÚNICAMENTE con base en la guía funcional JSON del módulo adjunta. No inventes efectos, pasos ni restricciones que no estén en esa guía.
-2. NUNCA menciones nombres técnicos internos ni claves del JSON: está PROHIBIDO escribir claves con guion bajo como "ingresar_pedido", "anular_entrega", "desvincular_salida", "realizar_venta_o_salida", nombres de tablas, columnas, variables, rutas, endpoints o métodos de código. Nombra siempre cada opción en español natural (ej. "Ingresar pedido", "Anular entrega", "Desvincular salida").
-3. Si la guía incluye Almacén y Materia Prima (por ejemplo Pedidos o Movimientos), explica claramente ambos casos (o sus diferencias) salvo que la pregunta sea sobre una acción exclusiva de uno de ellos.
-4. Sé directo, claro y ordenado (sin saludos ni despedidas). Puedes usar **negrita** con doble asterisco para resaltar términos importantes y guiones "-" o numeración corta para listar efectos, pero NO uses otros símbolos markdown como #, --- o comillas invertidas.`;
+Responde únicamente con base en la guía funcional adjunta, sin inventar efectos ni mencionar claves internas, guiones bajos de variables, tablas, columnas, rutas o métodos de código. Nombra cada opción en español natural. Si aplica a Almacén y Materia Prima, diferencia ambos casos salvo que consulte por uno solo. Sé directo, ordenado con guiones cortos y **negrita** únicamente para términos clave.`;
 
 const ACCION_POR_ENTIDAD = {
   cliente: { label: 'Ver cliente', icono: 'user' },
@@ -327,19 +417,6 @@ const construirAccionesUnicas = (plan, datosConsulta) => {
   }];
 };
 
-const normalizarContexto = (contexto) => {
-  if (!contexto || typeof contexto !== 'object') return null;
-  const respuesta = typeof contexto.respuesta === 'string' ? contexto.respuesta.trim().slice(0, 2500) : '';
-  if (!respuesta) return null;
-  const pregunta = typeof contexto.pregunta === 'string' ? contexto.pregunta.trim().slice(0, 1000) : '';
-  return { pregunta, respuesta };
-};
-
-const formatearBloqueContexto = (contexto) => {
-  if (!contexto) return '';
-  return `Contexto previo adjuntado por el usuario (referencia de una consulta anterior):\n${contexto.pregunta ? `- Pregunta previa: "${contexto.pregunta}"\n` : ''}- Respuesta previa de Carlos: "${contexto.respuesta}"\n\n`;
-};
-
 const inferirTemaComportamiento = (plan, modulo, submodulo) => {
   if (plan?.tema_comportamiento) return plan.tema_comportamiento;
   if (modulo?.id === 'pedidos') {
@@ -354,6 +431,41 @@ const inferirTemaComportamiento = (plan, modulo, submodulo) => {
   }
   if (['Verificación', 'Mi Producción', 'Reglas', 'Pagos'].includes(modulo?.id)) {
     return 'damabrava';
+  }
+  if (modulo?.id === 'cotizaciones') {
+    return 'cotizaciones';
+  }
+  if (modulo?.id === 'almacen') {
+    if (submodulo?.id === 'almacen-cotizar') return 'cotizaciones';
+    if (submodulo?.id === 'almacen-salidas' || submodulo?.id === 'almacen-entradas') return 'movimientos_almacen';
+    if (submodulo?.id === 'almacen-pedidos') return 'pedidos_almacen';
+    return 'almacen_general';
+  }
+  if (modulo?.id === 'materia-prima') {
+    if (submodulo?.id === 'acopio-entradas' || submodulo?.id === 'acopio-salidas') return 'movimientos_materia_prima';
+    if (submodulo?.id === 'acopio-pedidos') return 'pedidos_materia_prima';
+    return 'materia_prima';
+  }
+  if (modulo?.id === 'conteos') {
+    return 'conteos';
+  }
+  if (modulo?.id === 'clientes') {
+    return 'clientes';
+  }
+  if (modulo?.id === 'proveedores') {
+    return 'proveedores';
+  }
+  if (modulo?.id === 'recursos-humanos') {
+    return 'recursos_humanos';
+  }
+  if (modulo?.id === 'balance') {
+    return 'balance';
+  }
+  if (modulo?.id === 'deudas') {
+    return 'deudas';
+  }
+  if (modulo?.id === 'pagos') {
+    return 'pagos_finanzas';
   }
   return null;
 };
@@ -433,33 +545,47 @@ const describirFiltros = (filtros) => {
   return partes.join(', ');
 };
 
-const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId, paso }) => {
+const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId, paso, etiquetaPaso = null, reasoning = null, signal = null, consumoIA = null }) => {
   const inicioIA = Date.now();
   console.log(`[Chatbot:${requestId}] ${paso} Enviando petición HTTP a OpenRouter...`, {
     modelo: MODELO_OPENROUTER,
     totalMensajes: messages.length
   });
 
+  const payload = {
+    model: MODELO_OPENROUTER,
+    messages,
+    temperature: 0.1,
+    max_tokens: maxTokens,
+    ...(reasoning ? { reasoning } : {})
+  };
+
   const response = await axios.post(
     OPENROUTER_URL,
-    {
-      model: MODELO_OPENROUTER,
-      messages,
-      temperature: 0.1,
-      max_tokens: maxTokens
-    },
+    payload,
     {
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
         'X-Title': 'TotalProd Chatbot Carlos'
       },
-      timeout: 45000
+      timeout: 45000,
+      ...(signal ? { signal } : {})
     }
   );
 
   const elapsedMs = Date.now() - inicioIA;
   registrarLlamadaOpenRouter();
+  const usage = response.data?.usage || null;
+  if (consumoIA) {
+    consumoIA.llamadas += 1;
+    if (etiquetaPaso) consumoIA.pasos.push(etiquetaPaso);
+    consumoIA.promptTokens += Number(usage?.prompt_tokens) || 0;
+    consumoIA.completionTokens += Number(usage?.completion_tokens) || 0;
+    consumoIA.reasoningTokens += Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
+    consumoIA.totalTokens += Number(usage?.total_tokens) || 0;
+  }
+
   const choice = response.data?.choices?.[0];
   const rawContent = choice?.message?.content?.trim() || '';
   const rawReasoning = choice?.message?.reasoning?.trim() || '';
@@ -467,7 +593,7 @@ const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId,
   console.log(`[Chatbot:${requestId}] ${paso} Respuesta de OpenRouter (${elapsedMs}ms)`, {
     httpStatus: response.status,
     finishReason: choice?.finish_reason || null,
-    usage: response.data?.usage || null,
+    usage,
     rawContent,
     tieneReasoning: Boolean(rawReasoning),
     reasoningPreview: rawReasoning ? rawReasoning.slice(0, 200) : null
@@ -477,7 +603,7 @@ const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId,
 };
 
 class CerebroIA {
-  static async obtenerCuotaDiaria() {
+  static async obtenerCuotaDiaria({ sincronizarRemoto = true } = {}) {
     const apiKey = process.env.KEY_OPEN_ROUTER;
     if (!apiKey) {
       return null;
@@ -485,34 +611,42 @@ class CerebroIA {
 
     reiniciarTrackerSiCambioDiaUtc();
 
-    try {
-      const { data } = await axios.get(`${OPENROUTER_KEY_URL}?_=${Date.now()}`, {
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Cache-Control': 'no-cache'
-        },
-        timeout: 8000
-      });
+    const ahora = Date.now();
+    const debeConsultarRemoto =
+      cuotaTracker.baseRemota === null ||
+      (sincronizarRemoto && (ahora - cuotaTracker.ultimaSincronizacionEn) >= CACHE_CUOTA_MS);
 
-      const info = data?.data?.free_model_daily_requests;
-      if (info) {
-        const usedRemoto = Math.max(0, Number(info.used) || 0);
-        const limitRemoto = Math.max(1, Number(info.limit) || LIMITE_DIARIO_DEFECTO);
-        const limit = Math.min(LIMITE_DIARIO_DEFECTO, limitRemoto);
-        cuotaTracker.limite = limit;
+    if (debeConsultarRemoto) {
+      try {
+        const { data } = await axios.get(`${OPENROUTER_KEY_URL}?_=${ahora}`, {
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Cache-Control': 'no-cache'
+          },
+          timeout: 8000
+        });
 
-        if (cuotaTracker.baseRemota === null) {
-          cuotaTracker.baseRemota = usedRemoto;
-        } else if (usedRemoto > cuotaTracker.baseRemota) {
-          const avanceRemoto = usedRemoto - cuotaTracker.baseRemota;
-          cuotaTracker.baseRemota = usedRemoto;
-          cuotaTracker.llamadasDesdeBase = Math.max(0, cuotaTracker.llamadasDesdeBase - avanceRemoto);
+        const info = data?.data?.free_model_daily_requests;
+        cuotaTracker.ultimaSincronizacionEn = ahora;
+        if (info) {
+          const usedRemoto = Math.max(0, Number(info.used) || 0);
+          const limitRemoto = Math.max(1, Number(info.limit) || LIMITE_DIARIO_DEFECTO);
+          const limit = Math.min(LIMITE_DIARIO_DEFECTO, limitRemoto);
+          cuotaTracker.limite = limit;
+
+          if (cuotaTracker.baseRemota === null) {
+            cuotaTracker.baseRemota = usedRemoto;
+          } else if (usedRemoto > cuotaTracker.baseRemota) {
+            const avanceRemoto = usedRemoto - cuotaTracker.baseRemota;
+            cuotaTracker.baseRemota = usedRemoto;
+            cuotaTracker.llamadasDesdeBase = Math.max(0, cuotaTracker.llamadasDesdeBase - avanceRemoto);
+          }
         }
-      }
-    } catch (error) {
-      console.error('[Chatbot] Error consultando cuota diaria en OpenRouter:', error.message);
-      if (cuotaTracker.baseRemota === null) {
-        return null;
+      } catch (error) {
+        console.error('[Chatbot] Error consultando cuota diaria en OpenRouter:', error.message);
+        if (cuotaTracker.baseRemota === null) {
+          return null;
+        }
       }
     }
 
@@ -526,31 +660,38 @@ class CerebroIA {
     return { used, limit, remaining, porcentaje, agotado };
   }
 
-  static async procesarMensaje({ requestId = 'sin-id', mensaje, contexto = null, branchId = null, empresaId = null, user = null, onProgress }) {
+  static async procesarMensaje({ requestId = 'sin-id', mensaje, branchId = null, empresaId = null, user = null, onProgress, signal = null }) {
     const apiKey = process.env.KEY_OPEN_ROUTER;
-    const contextoNormalizado = normalizarContexto(contexto);
-    const bloqueContexto = formatearBloqueContexto(contextoNormalizado);
+    const consumoIA = {
+      llamadas: 0,
+      pasos: [],
+      promptTokens: 0,
+      completionTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0
+    };
     const emitirProgreso = (texto) => {
-      if (typeof onProgress === 'function' && texto) {
+      if (!signal?.aborted && typeof onProgress === 'function' && texto) {
         onProgress(texto);
       }
     };
+    const verificarCancelado = () => Boolean(signal?.aborted);
 
     if (!apiKey) {
       console.error(`[Chatbot:${requestId}] KEY_OPEN_ROUTER no está definida en .env`);
       return {
         intencion: 'error_configuracion',
         respuesta: 'Falta configurar KEY_OPEN_ROUTER en el archivo .env del backend.',
-        datos: null
+        datos: { consumoIA }
       };
     }
 
-    const cuotaPrevia = await CerebroIA.obtenerCuotaDiaria();
+    const cuotaPrevia = await CerebroIA.obtenerCuotaDiaria({ sincronizarRemoto: false });
     if (cuotaPrevia?.agotado) {
       return {
         intencion: 'limite_diario',
         respuesta: `Se alcanzó el límite diario de ${cuotaPrevia.limit} consultas gratuitas en OpenRouter (${cuotaPrevia.used}/${cuotaPrevia.limit}). Intenta nuevamente mañana.`,
-        datos: { modelo: MODELO_OPENROUTER },
+        datos: { modelo: MODELO_OPENROUTER, consumoIA },
         cuota: cuotaPrevia
       };
     }
@@ -561,50 +702,184 @@ class CerebroIA {
       return {
         intencion: 'modelo_no_gratuito',
         respuesta: 'El chatbot fue detenido automáticamente porque el modelo dejó de ser gratuito o no está disponible sin costo. Se envió un aviso por correo al administrador.',
-        datos: { modelo: MODELO_OPENROUTER, motivo: estadoVerificacion.motivo },
+        datos: { modelo: MODELO_OPENROUTER, motivo: estadoVerificacion.motivo, consumoIA },
         cuota: cuotaPrevia
       };
     }
 
     const adjuntarCuota = async (resultado) => {
-      const cuotaActualizada = await CerebroIA.obtenerCuotaDiaria();
+      const cuotaActualizada = await CerebroIA.obtenerCuotaDiaria({ sincronizarRemoto: false });
       return {
         ...resultado,
+        datos: {
+          ...(resultado?.datos || {}),
+          consumoIA
+        },
         cuota: cuotaActualizada || cuotaPrevia || null
       };
     };
 
-    try {
-      // PASO 1: Clasificación de módulo, método GET y filtros de vista
-      const systemPromptClasificador = construirPromptClasificador({ tieneContexto: Boolean(contextoNormalizado) });
-      emitirProgreso('Analizando módulo y filtros...');
-      console.log(`[Chatbot:${requestId}] 2. Analizando intención, módulo y filtros`, {
-        systemPromptChars: systemPromptClasificador.length,
-        tieneContexto: Boolean(contextoNormalizado),
-        branchId,
-        empresaId
-      });
+    const resolverComportamiento = async ({ claveComportamiento, respuestaDirecta = '', modulo = null, submodulo = null, rutaFinal = null }) => {
+      const guiaComportamiento = obtenerComportamientoPorClave(claveComportamiento);
+      if (!guiaComportamiento) {
+        const respuestaNoDisponible = typeof respuestaDirecta === 'string' && respuestaDirecta.trim()
+          ? respuestaDirecta.trim()
+          : MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE;
 
-      const { rawContent: rawPlan } = await llamarOpenRouter({
+        return adjuntarCuota({
+          intencion: 'comportamiento_no_disponible',
+          respuesta: respuestaNoDisponible,
+          datos: {
+            modelo: MODELO_OPENROUTER,
+            modulo: modulo ? { id: modulo.id, title: modulo.title, section: modulo.section, route: modulo.route } : null,
+            submodulo: submodulo ? { id: submodulo.id, title: submodulo.title, route: submodulo.route } : null,
+            metodo: null,
+            filtros: {},
+            ruta: rutaFinal
+          }
+        });
+      }
+
+      emitirProgreso(`Consultando comportamiento de ${guiaComportamiento.tema}...`);
+      const { rawContent: respuestaComportamiento } = await llamarOpenRouter({
         apiKey,
         requestId,
-        paso: '3.',
-        maxTokens: 1000,
+        paso: '5c.',
+        etiquetaPaso: 'Comportamiento',
+        maxTokens: 2500,
+        reasoning: { enabled: false },
+        signal,
+        consumoIA,
         messages: [
-          { role: 'system', content: systemPromptClasificador },
-          { role: 'user', content: `${bloqueContexto}Nueva consulta del usuario: "${mensaje}"` }
+          { role: 'system', content: SYSTEM_PROMPT_COMPORTAMIENTO },
+          {
+            role: 'user',
+            content: `Pregunta del usuario: "${mensaje}"
+Guía funcional del módulo (JSON):
+${JSON.stringify(guiaComportamiento.comportamiento)}`
+          }
         ]
       });
 
-      const plan = parsearJSONSeguro(rawPlan);
+      return adjuntarCuota({
+        intencion: 'comportamiento_modulo',
+        respuesta: respuestaComportamiento || 'No pude resumir el comportamiento de ese módulo.',
+        datos: {
+          modelo: MODELO_OPENROUTER,
+          modulo: modulo ? { id: modulo.id, title: modulo.title, section: modulo.section, route: modulo.route } : null,
+          submodulo: submodulo ? { id: submodulo.id, title: submodulo.title, route: submodulo.route } : null,
+          temaComportamiento: guiaComportamiento.tema,
+          metodo: null,
+          filtros: {},
+          ruta: rutaFinal
+        }
+      });
+    };
 
-      if (!plan || typeof plan !== 'object') {
-        console.warn(`[Chatbot:${requestId}] No se pudo parsear JSON del clasificador; devolviendo texto plano`);
-        return adjuntarCuota({
-          intencion: 'respuesta_texto',
-          respuesta: rawPlan || 'No pude interpretar tu consulta. Intenta reformularla.',
-          datos: { modelo: MODELO_OPENROUTER, modulo: null, submodulo: null, metodo: null, filtros: {}, ruta: null }
+    try {
+      let plan = detectarAtajoCodigoExacto(mensaje);
+
+      if (plan) {
+        console.log(`[Chatbot:${requestId}] Atajo directo por código exacto`, {
+          modulo: plan.modulo_id,
+          metodoId: plan.metodo_id,
+          search: plan.filtros?.search,
+          listarProductos: plan.listar_productos
         });
+      } else {
+        // PASO 0: Descarte rápido de tipo de consulta + identificación de módulo
+        emitirProgreso('Comprobando tipo de consulta...');
+        const { rawContent: rawPrePlan } = await llamarOpenRouter({
+          apiKey,
+          requestId,
+          paso: '2.',
+          etiquetaPaso: 'Tipo de consulta',
+          maxTokens: 200,
+          reasoning: { enabled: false },
+          signal,
+          consumoIA,
+          messages: [
+            { role: 'system', content: construirPromptPreClasificador() },
+            { role: 'user', content: `Consulta del usuario: "${mensaje}"` }
+          ]
+        });
+
+        if (verificarCancelado()) {
+          return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
+        }
+
+        const prePlan = parsearJSONSeguro(rawPrePlan);
+        if (prePlan?.tipo === 'fuera_de_tema' || prePlan?.tipo === 'accion_no_permitida') {
+          const respuestaDefecto = prePlan.tipo === 'fuera_de_tema'
+            ? MENSAJE_FUERA_DE_TEMA
+            : MENSAJE_ACCION_NO_PERMITIDA;
+          return adjuntarCuota({
+            intencion: prePlan.tipo,
+            respuesta: typeof prePlan.respuesta_directa === 'string' && prePlan.respuesta_directa.trim()
+              ? prePlan.respuesta_directa.trim()
+              : respuestaDefecto,
+            datos: { modelo: MODELO_OPENROUTER, modulo: null, submodulo: null, metodo: null, filtros: {}, ruta: null }
+          });
+        }
+
+        if (prePlan?.tipo === 'comportamiento') {
+          return resolverComportamiento({
+            claveComportamiento: prePlan.tema_comportamiento || null,
+            respuestaDirecta: prePlan.respuesta_directa
+          });
+        }
+
+        // PASO 1: Clasificación enfocada al módulo detectado en Paso 0 (con fallback a catálogo compacto completo)
+        const moduloPre = prePlan?.modulo_id ? prePlan.modulo_id : null;
+        const ejecutarPaso1 = async (moduloObjetivo) => {
+          const systemPromptClasificador = construirPromptClasificador({ moduloId: moduloObjetivo });
+          emitirProgreso('Analizando módulo y filtros...');
+          console.log(`[Chatbot:${requestId}] 2b. Analizando módulo, método y filtros`, {
+            moduloObjetivo: moduloObjetivo || 'completo',
+            systemPromptChars: systemPromptClasificador.length,
+            branchId,
+            empresaId
+          });
+
+          const { rawContent: rawPlan } = await llamarOpenRouter({
+            apiKey,
+            requestId,
+            paso: '3.',
+            etiquetaPaso: 'Filtros',
+            maxTokens: 1000,
+            reasoning: { effort: 'low' },
+            signal,
+            consumoIA,
+            messages: [
+              { role: 'system', content: systemPromptClasificador },
+              { role: 'user', content: `Nueva consulta del usuario: "${mensaje}"` }
+            ]
+          });
+          return { rawPlan, parsed: parsearJSONSeguro(rawPlan) };
+        };
+
+        let { rawPlan, parsed } = await ejecutarPaso1(moduloPre);
+        if (verificarCancelado()) {
+          return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
+        }
+
+        if (moduloPre && parsed && parsed.requiere_consulta && !existeMetodoGet(parsed.metodo_id)) {
+          console.warn(`[Chatbot:${requestId}] Reintentando Paso 1 con catálogo completo tras no hallar método en "${moduloPre}"`);
+          ({ rawPlan, parsed } = await ejecutarPaso1(null));
+          if (verificarCancelado()) {
+            return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
+          }
+        }
+
+        plan = parsed;
+        if (!plan || typeof plan !== 'object') {
+          console.warn(`[Chatbot:${requestId}] No se pudo parsear JSON del clasificador; devolviendo texto plano`);
+          return adjuntarCuota({
+            intencion: 'respuesta_texto',
+            respuesta: rawPlan || 'No pude interpretar tu consulta. Intenta reformularla.',
+            datos: { modelo: MODELO_OPENROUTER, modulo: null, submodulo: null, metodo: null, filtros: {}, ruta: null }
+          });
+        }
       }
 
       const { modulo, submodulo } = buscarModuloPorId(plan.modulo_id, plan.submodulo_id);
@@ -614,6 +889,7 @@ class CerebroIA {
       const requiereConsulta = Boolean(plan.requiere_consulta && plan.metodo_id);
       const metodoValido = requiereConsulta && existeMetodoGet(plan.metodo_id);
       const incluirDetalle = Boolean(plan.incluir_detalle);
+      const incluirProductosLista = Boolean(plan.listar_productos);
       const filtros = limpiarFiltros(plan.filtros, modulo, plan.metodo_id);
       const resumenFiltros = describirFiltros(filtros);
 
@@ -625,60 +901,18 @@ class CerebroIA {
         requiereConsulta,
         metodoId: plan.metodo_id || null,
         incluirDetalle,
+        incluirProductosLista,
         filtros,
         metodoValido
       });
 
       if (esComportamiento && !requiereConsulta) {
-        const guiaComportamiento = obtenerComportamientoPorClave(claveComportamiento);
-        if (!guiaComportamiento) {
-          const respuestaNoDisponible = typeof plan.respuesta_directa === 'string' && plan.respuesta_directa.trim()
-            ? plan.respuesta_directa.trim()
-            : 'Por el momento no tengo información sobre el comportamiento interno de ese módulo.';
-
-          return adjuntarCuota({
-            intencion: 'comportamiento_no_disponible',
-            respuesta: respuestaNoDisponible,
-            datos: {
-              modelo: MODELO_OPENROUTER,
-              modulo: modulo ? { id: modulo.id, title: modulo.title, section: modulo.section, route: modulo.route } : null,
-              submodulo: submodulo ? { id: submodulo.id, title: submodulo.title, route: submodulo.route } : null,
-              metodo: null,
-              filtros: {},
-              ruta: rutaFinal
-            }
-          });
-        }
-
-        emitirProgreso(`Consultando comportamiento de ${guiaComportamiento.tema}...`);
-        const { rawContent: respuestaComportamiento } = await llamarOpenRouter({
-          apiKey,
-          requestId,
-          paso: '5c.',
-          maxTokens: 1000,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT_COMPORTAMIENTO },
-            {
-              role: 'user',
-              content: `${bloqueContexto}Pregunta del usuario: "${mensaje}"
-Guía funcional del módulo (JSON):
-${JSON.stringify(guiaComportamiento.comportamiento)}`
-            }
-          ]
-        });
-
-        return adjuntarCuota({
-          intencion: 'comportamiento_modulo',
-          respuesta: respuestaComportamiento || 'No pude resumir el comportamiento de ese módulo.',
-          datos: {
-            modelo: MODELO_OPENROUTER,
-            modulo: modulo ? { id: modulo.id, title: modulo.title, section: modulo.section, route: modulo.route } : null,
-            submodulo: submodulo ? { id: submodulo.id, title: submodulo.title, route: submodulo.route } : null,
-            temaComportamiento: guiaComportamiento.tema,
-            metodo: null,
-            filtros: {},
-            ruta: rutaFinal
-          }
+        return resolverComportamiento({
+          claveComportamiento,
+          respuestaDirecta: plan.respuesta_directa,
+          modulo,
+          submodulo,
+          rutaFinal
         });
       }
 
@@ -730,6 +964,7 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
         branchId,
         empresaId,
         incluirDetalle,
+        incluirProductosLista,
         filtros
       });
 
@@ -742,11 +977,12 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
           user,
           filtros,
           incluirDetalle,
+          incluirProductosLista,
           onProgress: emitirProgreso
         });
       } catch (errBD) {
         console.error(`[Chatbot:${requestId}] Error ejecutando método GET ${plan.metodo_id}:`, errBD.message);
-        return {
+        return adjuntarCuota({
           intencion: 'error_consulta_bd',
           respuesta: errBD.message || 'No se pudo consultar la base de datos.',
           datos: {
@@ -757,7 +993,7 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
             filtros,
             ruta: rutaFinal
           }
-        };
+        });
       }
 
       const bdElapsedMs = Date.now() - inicioBD;
@@ -774,27 +1010,48 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
         preview: datosJson.slice(0, 300)
       });
 
+      if (verificarCancelado()) {
+        return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
+      }
+
       // PASO 3: Enviar los datos filtrados a la IA para redactar la respuesta puntual
+      const acciones = construirAccionesUnicas(plan, datosConsulta);
+      const datosParaIA = (
+        plan.consulta_unica &&
+        plan.registro_unico_por_orden &&
+        Array.isArray(datosConsulta?.registros) &&
+        datosConsulta.registros.length > 1
+      )
+        ? { ...datosConsulta, registros: [datosConsulta.registros[0]] }
+        : datosConsulta;
+      const datosJsonParaIA = JSON.stringify(datosParaIA);
+      const usarReasoningRedaccion = (
+        (Array.isArray(datosParaIA?.registros) && datosParaIA.registros.length > 1) ||
+        datosJsonParaIA.length > 2000
+      );
+
       emitirProgreso('Redactando respuesta final...');
       const { rawContent: respuestaAnalizada } = await llamarOpenRouter({
         apiKey,
         requestId,
         paso: '6.',
-        maxTokens: 1000,
+        etiquetaPaso: 'Redacción',
+        maxTokens: 2800,
+        reasoning: usarReasoningRedaccion ? { effort: 'low' } : { enabled: false },
+        signal,
+        consumoIA,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT_ANALISTA },
           {
             role: 'user',
-            content: `${bloqueContexto}Pregunta del usuario: "${mensaje}"
+            content: `Pregunta del usuario: "${mensaje}"
 Área consultada: ${modulo?.title || plan.modulo_id || 'N/A'}${submodulo ? ` → ${submodulo.title}` : ''}
-Filtros aplicados: ${JSON.stringify(filtros)}
+Filtros aplicados: ${JSON.stringify(filtros)}${acciones.length > 0 ? `\nNota: Debajo de tu respuesta el usuario tendrá un botón para abrir la ficha completa (${acciones.map((a) => a.label).join(', ')}); puedes mencionarlo brevemente en lenguaje natural si omites ítems.` : ''}
 Datos obtenidos (JSON):
-${datosJson}`
+${datosJsonParaIA}`
           }
         ]
       });
-
-      const acciones = construirAccionesUnicas(plan, datosConsulta);
 
       return adjuntarCuota({
         intencion: 'consulta_bd_completada',
@@ -811,6 +1068,15 @@ ${datosJson}`
         }
       });
     } catch (error) {
+      if (signal?.aborted || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') {
+        console.log(`[Chatbot:${requestId}] Consulta cancelada por el usuario`);
+        return {
+          intencion: 'cancelado',
+          respuesta: 'Consulta detenida por el usuario.',
+          datos: null
+        };
+      }
+
       const status = error.response?.status || null;
       const detalle = error.response?.data?.error?.message || error.message;
       const rawError = error.response?.data || null;

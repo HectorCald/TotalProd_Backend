@@ -27,4 +27,22 @@ function normalizeSearchTokens(search = '') {
     return Array.from(tokens);
 }
 
-module.exports = { normalizeSearchTokens };
+/**
+ * Convierte un término de búsqueda en un patrón wildcard para SQL ILIKE:
+ * reemplaza vocales (con o sin tilde/diéresis) por '_' para ignorar acentos
+ * y espacios, guiones o asteriscos por '%' para coincidencias parciales.
+ *
+ * @param {string} search - Término de búsqueda.
+ * @returns {string} Patrón listo para envolver entre '%' en ILIKE, o '' si está vacío.
+ */
+function buildSearchWildcard(search = '') {
+    if (!search || typeof search !== 'string') return '';
+    const trimmed = search.trim();
+    if (!trimmed) return '';
+    return trimmed
+        .normalize('NFC')
+        .replace(/[aeiouáéíóúüAEIOUÁÉÍÓÚÜ]/g, '_')
+        .replace(/[\s\-*]+/g, '%');
+}
+
+module.exports = { normalizeSearchTokens, buildSearchWildcard };

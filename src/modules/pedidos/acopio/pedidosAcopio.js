@@ -1,5 +1,7 @@
 const { supabase } = require('../../../config/supabase');
 const { aplicarFiltroFecha } = require('../../../utils/fechaRangeHelper');
+const { buildOrIlikePattern } = require('../../../utils/almacenSearchHelper');
+const { buildSearchWildcard } = require('../../../utils/searchHelper');
 
 class pedidosAcopio {
   // Obtener todos los pedidos de la empresa
@@ -10,6 +12,7 @@ class pedidosAcopio {
       }
 
       const offset = (page - 1) * limit;
+      const searchTerm = typeof searchQuery === 'string' ? searchQuery.trim() : '';
 
       // Configurar ordenamiento
       let orderBy = 'fecha';
@@ -37,68 +40,80 @@ class pedidosAcopio {
           ascending = false;
       }
 
-      let query = supabase
-        .from('pedidos_acopio')
-        .select('*')
-        .eq('empresa_id', empresaId)
-        .order(orderBy, { ascending: ascending })
-        .range(offset, offset + limit - 1);
-
       let normalizedResponsableId = null;
       if (responsableId && responsableId !== 'null' && responsableId !== 'undefined') {
         // Mantener como string para evitar problemas con UUIDs y TEXT IDs
         normalizedResponsableId = String(responsableId);
       }
 
-      // Si hay búsqueda, pre-matchear IDs de productos por nombre y luego filtrar por observaciones
+      // En materia prima se busca únicamente por producto (sin código) a nivel de BD antes de paginar
       let productoIdsFiltrados = null;
-      if (searchQuery && searchQuery.trim() !== '') {
-        const term = `%${searchQuery}%`;
+      if (searchTerm) {
+        const wildcardTerm = buildSearchWildcard(searchTerm) || searchTerm;
         const { data: productosMatch, error: prodErr } = await supabase
           .from('products_acopio')
           .select('id, name')
-          .ilike('name', term);
+          .eq('empresa_id', empresaId)
+          .ilike('name', `%${wildcardTerm}%`);
         if (prodErr) {
           console.error('[PedidosAcopioModel.getAll] products search error =>', prodErr);
         } else {
           productoIdsFiltrados = (productosMatch || []).map(p => p.id);
-          console.log('[PedidosAcopioModel.getAll] products search =>', { term, productIds: productoIdsFiltrados.length });
         }
       }
 
-      // Aplicar filtro de estado si se proporciona
-      if (estado && estado.trim() !== '') {
-        query = query.eq('estado', estado);
-      }
+      const applyBaseFilters = (baseQuery) => {
+        let q = baseQuery.eq('empresa_id', empresaId);
 
-      // Filtrar por solicitante (user_id o personal_id)
-      if (normalizedResponsableId) {
-        // El responsableId puede ser user_id o personal_id, intentamos ambos
-        query = query.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
-      }
+        if (estado && estado.trim() !== '') {
+          q = q.eq('estado', estado);
+        }
 
-      // Aplicar filtro de fecha si se proporciona (incluyendo el día completo en zona horaria local)
-      query = aplicarFiltroFecha(query, 'fecha', filtroFecha);
+        if (normalizedResponsableId) {
+          q = q.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
+        }
 
-      const { data: pedidos, error } = await query;
+        q = aplicarFiltroFecha(q, 'fecha', filtroFecha);
+
+        if (searchTerm) {
+          const wildcardPattern = buildOrIlikePattern(searchTerm, { wildcard: true });
+          const wildcardTerm = buildSearchWildcard(searchTerm) || searchTerm;
+          if (Array.isArray(productoIdsFiltrados) && productoIdsFiltrados.length > 0) {
+            q = q.or(`producto_acopio_id.in.(${productoIdsFiltrados.slice(0, 80).join(',')}),observaciones.ilike.${wildcardPattern}`);
+          } else {
+            q = q.ilike('observaciones', `%${wildcardTerm}%`);
+          }
+        }
+
+        return q;
+      };
+
+      const query = applyBaseFilters(
+        supabase
+          .from('pedidos_acopio')
+          .select('*')
+      )
+        .order(orderBy, { ascending })
+        .order('id', { ascending: false })
+        .range(offset, offset + limit - 1);
+
+      const countQuery = applyBaseFilters(
+        supabase
+          .from('pedidos_acopio')
+          .select('*', { count: 'estimated', head: true })
+      );
+
+      const [{ data: pedidos, error }, { count, error: countError }] = await Promise.all([query, countQuery]);
 
       if (error) {
         throw new Error(`Error al obtener pedidos: ${error.message}`);
       }
 
-      // Filtrar por producto (IDs pre-matcheados) u observaciones
-      let pedidosFiltrados = pedidos;
-      if (searchQuery && searchQuery.trim() !== '') {
-        const searchLower = searchQuery.toLowerCase();
-        pedidosFiltrados = pedidos.filter(pedido => {
-          const matchProducto = Array.isArray(productoIdsFiltrados) && productoIdsFiltrados.length > 0
-            ? productoIdsFiltrados.includes(pedido.producto_acopio_id)
-            : false;
-          const observaciones = pedido.observaciones?.toLowerCase() || '';
-
-          return matchProducto || observaciones.includes(searchLower);
-        });
+      if (countError) {
+        throw new Error(`Error al contar pedidos: ${countError.message}`);
       }
+
+      const pedidosFiltrados = pedidos || [];
 
       // BATCH LOADING: Obtener datos relacionados en lotes
       // Obtener IDs únicos para batch loading
@@ -177,27 +192,7 @@ class pedidosAcopio {
         return { ...pedido, user, personal, producto_acopio, sucursal };
       });
 
-      let countQuery = supabase
-        .from('pedidos_acopio')
-        .select('*', { count: 'estimated', head: true })
-        .eq('empresa_id', empresaId);
-
-      if (estado && estado.trim() !== '') {
-        countQuery = countQuery.eq('estado', estado);
-      }
-
-      if (normalizedResponsableId) {
-        countQuery = countQuery.or(`user_id.eq.${normalizedResponsableId},personal_id.eq.${normalizedResponsableId}`);
-      }
-
-      // Aplicar filtro de fecha en el conteo también (incluyendo el día completo en zona horaria local)
-      countQuery = aplicarFiltroFecha(countQuery, 'fecha', filtroFecha);
-
-      const { count, error: countError } = await countQuery;
-
-      if (countError) {
-        throw new Error(`Error al contar pedidos: ${countError.message}`);
-      }
+      const totalCount = count || 0;
 
       return {
         success: true,
@@ -205,9 +200,9 @@ class pedidosAcopio {
         data: pedidosConNombres,
         pagination: {
           currentPage: page,
-          totalPages: Math.ceil(((searchQuery ? pedidosConNombres.length : count) || 0) / limit),
-          totalItems: searchQuery ? pedidosConNombres.length : count,
-          hasNextPage: searchQuery ? false : page < Math.ceil(count / limit)
+          totalPages: Math.ceil(totalCount / limit),
+          totalItems: totalCount,
+          hasNextPage: page < Math.ceil(totalCount / limit)
         }
       };
 

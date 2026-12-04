@@ -1,4 +1,5 @@
 const { supabase } = require('../../../config/supabase');
+const { buildSearchWildcard } = require('../../../utils/searchHelper');
 
 class productsAlmacen {
 
@@ -353,12 +354,8 @@ class productsAlmacen {
         .in('empresa_id', empresaIds);
 
       // Search filter
-      if (search && search.trim() !== '') {
-        // Reemplazar vocales con el comodín '_' de SQL para ignorar acentos
-        // Reemplazar espacios, guiones y asteriscos con '%' para coincidencias parciales
-        const searchWildcard = search.trim()
-          .replace(/[aeiouáéíóúüAEIOUÁÉÍÓÚÜ]/g, '_')
-          .replace(/[\s\-*]+/g, '%');
+      const searchWildcard = buildSearchWildcard(search);
+      if (searchWildcard) {
         query = query.ilike('name', `%${searchWildcard}%`);
       }
 

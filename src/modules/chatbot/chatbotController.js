@@ -39,13 +39,7 @@ class chatbotController {
     };
 
     try {
-      const { mensaje, contexto } = req.body || {};
-      const contextoValido = contexto && typeof contexto === 'object' && typeof contexto.respuesta === 'string' && contexto.respuesta.trim()
-        ? {
-            pregunta: typeof contexto.pregunta === 'string' ? contexto.pregunta.trim() : '',
-            respuesta: contexto.respuesta.trim()
-          }
-        : null;
+      const { mensaje } = req.body || {};
       const branchId =
         req.body?.branch_id ||
         req.body?.sucu_id ||
@@ -69,7 +63,6 @@ class chatbotController {
         branchId,
         empresaId,
         usarStream,
-        tieneContexto: Boolean(contextoValido),
         mensaje: typeof mensaje === 'string' ? mensaje.slice(0, 200) : mensaje
       });
 
@@ -81,27 +74,40 @@ class chatbotController {
         });
       }
 
+      const abortController = new AbortController();
       if (usarStream) {
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
         res.flushHeaders?.();
       }
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          abortController.abort();
+        }
+      });
 
       const resultado = await CerebroIA.procesarMensaje({
         requestId,
         mensaje: mensaje.trim(),
-        contexto: contextoValido,
         branchId,
         empresaId,
         user: req.user,
+        signal: abortController.signal,
         onProgress: usarStream
           ? (textoProgreso) => {
-              console.log(`[Chatbot:${requestId}] Progreso -> ${textoProgreso}`);
-              enviarEventoSSE({ type: 'status', message: textoProgreso });
+              if (!abortController.signal.aborted && !res.writableEnded) {
+                console.log(`[Chatbot:${requestId}] Progreso -> ${textoProgreso}`);
+                enviarEventoSSE({ type: 'status', message: textoProgreso });
+              }
             }
           : undefined
       });
+
+      if (abortController.signal.aborted || res.writableEnded) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
 
       console.log(`[Chatbot:${requestId}] 7. Respuesta enviada al cliente`, {
         elapsedMs: Date.now() - inicioTotal,

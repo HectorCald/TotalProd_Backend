@@ -1,4 +1,5 @@
 const { supabase } = require('../../../config/supabase');
+const { buildSearchWildcard } = require('../../../utils/searchHelper');
 
 class productsAcopio {
 
@@ -126,8 +127,9 @@ class productsAcopio {
         .in('empresa_id', empresaIds);
 
       // Search filter
-      if (search && search.trim() !== '') {
-        query = query.ilike('name', `%${search.trim()}%`);
+      const searchWildcard = buildSearchWildcard(search);
+      if (searchWildcard) {
+        query = query.ilike('name', `%${searchWildcard}%`);
       }
 
       // Category filter
