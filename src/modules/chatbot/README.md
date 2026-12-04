@@ -111,23 +111,23 @@ Reglas clave del clasificador:
 | `productsAlmacen.getAll` | Stock, precios, código de barras y recetas completas (`cantidad_equivalente` + stock insumo) | No (siempre incluido) | `producto_almacen` |
 | `productsAcopio.getAll` | Stock, unidad, categoría y recetas internas completas de materia prima | No (siempre incluido) | `producto_acopio` |
 | `movimientosAlmacen.getAll` | Ventas/ingresos de almacén (incluye `codigo`, `numero_orden`, `cliente`) | Productos + deuda, gasto y pedidos vinculados | `movimiento_almacen` |
-| `movimientosAlmacen.getTopClientesCompradores` | Top 10 clientes compradores por fecha/estado | No | — |
-| `movimientosAlmacen.getTopProductosVendidos` | Top 10 productos más vendidos | No | — |
-| `movimientosAlmacen.getVentasAnuales` | Resumen anual de ventas | No | — |
+| `movimientosAlmacen.getTopClientesCompradores` | Top 10 mejores clientes compradores por fecha/estado (disponible en `balance`, `clientes` y `movimientos`, sin `id` expuesto) | No | — |
+| `movimientosAlmacen.getTopProductosVendidos` | Top 10 productos más vendidos por fecha/estado (disponible en `balance`, `almacen` y `movimientos`, sin `id` expuesto) | No | — |
+| `movimientosAlmacen.getVentasAnuales` | Resumen anual de ventas (disponible en `home` y `movimientos`) | No | — |
 | `movimientosAlmacen.getResumenBalance` | Totales de ventas por método de pago en rango de fechas | No | — |
 | `movimientosAcopio.getAll` | Entradas y salidas de materia prima | Gasto, pedido y consumos de receta vinculados | `movimiento_acopio` |
 | `pedidosAlmacen.getAll` | Pedidos de almacén (calcula `destino` según `branchId`) | Productos + movimientos de salida/entrada vinculados | `pedido_almacen` |
-| `pedidosAlmacen.getPedidosAnuales` | Resumen anual de pedidos | No | — |
+| `pedidosAlmacen.getPedidosAnuales` | Resumen anual de pedidos (disponible en `home` y `pedidos`) | No | — |
 | `pedidosAcopio.getAll` | Pedidos de materia prima | Pagos compra/transporte y entrada vinculada | `pedido_acopio` |
 | `cotizaciones.getAll` | Cotizaciones con filtro opcional de cliente | Productos | `cotizacion` |
 | `conteos.getAll` | Conteos físicos de almacén o acopio | Detalles (`sistema`, `fisico`, `diferencia`) | `conteo` |
 | `gastos.getAll` | Gastos y pagos (con filtro de método y proveedor) | Origen vinculado (mov. almacén/acopio o pedido acopio) | `pago` |
 | `gastos.getResumenBalance` | Resumen de gastos por método de pago | No | — |
-| `gastos.getGastosAnuales` | Resumen anual de gastos | No | — |
+| `gastos.getGastosAnuales` | Resumen anual de gastos (disponible en `home` y `pagos`) | No | — |
 | `deudas.getAll` | Deudas de clientes/sucursales y saldo pendiente | Pagos parciales + movimiento origen vinculado | `deuda` |
-| `deudas.getSaldoPendienteByCliente` | Saldo pendiente total acumulado de un cliente | No | — |
+| `deudas.getSaldoPendienteByCliente` | Saldo pendiente total acumulado de un cliente (disponible en `deudas` y `clientes`) | No | — |
 | `deudas.getResumenBalance` | Total saldo pendiente en rango de fechas | No | — |
-| `balance.resumenGeneral` | Agregado paralelo de ventas, gastos y deudas | No | — |
+| `balance.resumenGeneral` | Agregado paralelo de ventas, gastos y deudas (disponible en `home` y `balance`) | No | — |
 | `registrosProduccionDamabrava.getAll` | Todos los registros de verificación/producción (`solo_ingresos_parciales` opcional) | Ingresos (`getByProduccionDamabrava`) | `registro_damabrava` |
 | `registrosProduccionDamabrava.getByUser` | Registros propios del usuario (`Mi Producción`, `solo_ingresos_parciales` opcional) | Ingresos (`getByProduccionDamabrava`) | `registro_damabrava` |
 | `reglasProduccionDamabrava.getAll` | Reglas y tarifas de producción por producto/gramaje | No | `regla_damabrava` |

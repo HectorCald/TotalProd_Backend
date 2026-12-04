@@ -153,24 +153,24 @@ const MENSAJE_ACCION_NO_PERMITIDA = 'No puedo crear, editar, anular ni eliminar 
 const MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE = 'Por el momento no tengo información sobre el comportamiento interno de ese módulo.';
 
 const MODULOS_RESUMEN_ENLACE = [
-  'home: resumen general inicial (ventas, gastos, deudas)',
-  'balance: balance financiero general',
-  'ruta-comercial: mapa y rutas comerciales',
-  'recursos-humanos: personal, cargos, permisos y módulos asignados',
-  'almacen: catálogo, stock, precios, recetas y más vendidos de productos terminados',
-  'materia-prima: catálogo, stock, unidades y recetas de insumos',
-  'movimientos: historial de entradas, salidas, ventas y rankings (almacén y materia prima)',
-  'pedidos: seguimiento de pedidos (almacén y materia prima)',
-  'conteos: conteos físicos e inventario',
-  'cotizaciones: cotizaciones emitidas a clientes',
-  'clientes: directorio, ubicación en mapa y órdenes de clientes',
-  'proveedores: directorio, calificación y últimas compras a proveedores',
-  'pagos: gastos y egresos registrados',
-  'deudas: cuentas por cobrar/pagar, saldos y abonos',
-  'Verificación: registros generales de producción Damabrava',
-  'Mi Producción: registros propios de producción Damabrava',
-  'Reglas: reglas y tarifas de producción Damabrava',
-  'Pagos: planillas y pagos de producción Damabrava'
+  'home: resumen general inicial (ventas, gastos, deudas) y resúmenes/gráficos anuales de ventas, pedidos y gastos',
+  'balance: balance financiero general (ventas, gastos por método de pago, deudas), Top 10 mejores clientes compradores y Top 10 productos más vendidos',
+  'ruta-comercial: mapa, coordenadas y rutas comerciales de clientes (con saldo de deuda opcional)',
+  'recursos-humanos: personal, cargos, sucursales, organigrama (superior inmediato), permisos y módulos asignados',
+  'almacen: catálogo, stock, stock mínimo, códigos de barras, precios, recetas/fórmulas y Top 10 productos más vendidos',
+  'materia-prima: catálogo, stock, stock mínimo, unidades, categorías y recetas/fórmulas internas de insumos',
+  'movimientos: historial de entradas, salidas, transferencias y ventas con detalle, Top 10 clientes compradores, Top 10 productos vendidos y resumen anual',
+  'pedidos: seguimiento de pedidos (almacén y materia prima), entregas, pagos, movimientos y resumen anual',
+  'conteos: conteos físicos, arqueos de inventario y diferencias (sistema vs físico)',
+  'cotizaciones: cotizaciones emitidas a clientes, vencimientos, totales y productos cotizados',
+  'clientes: directorio de clientes, ubicación, tarifas, total de órdenes, saldo de deuda acumulado y Top 10 mejores clientes compradores',
+  'proveedores: directorio, calificación, total de compras, productos vinculados y últimas compras de materia prima (incl. costo/kg)',
+  'pagos: gastos y egresos registrados, desglose por método de pago, resumen anual y origen vinculado',
+  'deudas: cuentas por cobrar/pagar, saldo pendiente por cliente o sucursal, vencimientos y abonos parciales',
+  'Verificación: registros generales de producción Damabrava (pendiente, verificado, Ingresado, ingresos parciales y movimientos vinculados)',
+  'Mi Producción: registros propios de producción Damabrava del usuario actual y sus ingresos vinculados',
+  'Reglas: reglas y tarifas de producción Damabrava por producto o gramaje (cernido, sellado, envasado, etiquetado)',
+  'Pagos: planillas y pagos de producción Damabrava con ajustes y registros incluidos'
 ];
 
 const compactarCatalogoParaClasificador = (moduloId = null) => {
@@ -264,15 +264,15 @@ Personalidad e identidad de Carlos:
 - Límites: trabajas en modo solo lectura (no creas, editas, anulas ni eliminas registros) y cada consulta es independiente (sin memoria entre mensajes).
 
 Clasifica el tipo de consulta y, si es "datos", elige el "modulo_id":
-1. "conversacion": saludos ("hola", "buenos días", "qué tal", "cómo estás"), agradecimientos o despedidas ("gracias", "chau"), o preguntas sobre quién eres, cómo te llamas, cuál es tu rol, qué puedes hacer o cómo funcionas como asistente.
-   - En "respuesta_directa": responde de forma breve, natural y amable con tu personalidad de Carlos (sin inventar capacidades que no tienes).
-2. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar cualquier acción sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
+1. "datos": CUALQUIER consulta sobre datos reales del negocio, métricas, totales, rankings ("mejor cliente", "más vendido", "top"), resúmenes anuales, ventas, ingresos, gastos, pagos, deudas, balances, clientes, proveedores, productos, inventario, stock, precios, recetas/fórmulas, movimientos, pedidos, cotizaciones, conteos, personal, organigrama o producción Damabrava. En caso de duda sobre una consulta de negocio, elige SIEMPRE "datos" y deja "respuesta_directa" vacía (""). Elige el "modulo_id" más adecuado de:
+${MODULOS_RESUMEN_ENLACE.join('\n')}
+2. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar acciones sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
    - "tema_comportamiento": asigna uno de ${JSON.stringify(TEMAS_COMPORTAMIENTO_DISPONIBLES)} según el módulo consultado, o null para cualquier otro módulo fuera de esa lista.
    - Si es null, pon en "respuesta_directa": "${MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE}"
-3. "accion_no_permitida": pide ejecutar directamente una modificación o borrado de datos -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
-4. "fuera_de_tema": cualquier pregunta ajena a TotalProd, al negocio y al propio asistente (por ejemplo cálculos matemáticos como "4 + 4", cultura general, chistes, clima, programación o temas personales) -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
-5. "datos": consulta datos reales del negocio o información general de un módulo. Elige "modulo_id" de:
-${MODULOS_RESUMEN_ENLACE.join('\n')}
+3. "conversacion": saludos ("hola", "buenos días", "qué tal", "cómo estás"), agradecimientos o despedidas ("gracias", "chau"), o preguntas sobre quién eres, cómo te llamas, cuál es tu rol, qué puedes hacer o cómo funcionas como asistente.
+   - En "respuesta_directa": responde de forma breve, natural y amable con tu personalidad de Carlos (sin inventar capacidades que no tienes).
+4. "accion_no_permitida": pide ejecutar directamente una creación, edición, anulación o borrado de datos en el sistema -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
+5. "fuera_de_tema": ÚNICAMENTE cuando la pregunta sea 100% ajena a TotalProd, al negocio y al asistente (por ejemplo cálculos matemáticos como "4 + 4", cultura general, chistes, clima, fútbol o programación) -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
 
 Responde ÚNICAMENTE con un JSON válido:
 {

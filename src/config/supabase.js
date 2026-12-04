@@ -9,6 +9,26 @@ if (!supabaseUrl || !supabaseServiceKey) {
     process.exit(1);
 }
 
+const fetchWithReadRetry = async (url, options = {}) => {
+    const method = (options?.method || 'GET').toUpperCase();
+    const isReadOnly = method === 'GET' || method === 'HEAD';
+    const maxAttempts = isReadOnly ? 3 : 1;
+    let lastError;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            return await fetch(url, options);
+        } catch (error) {
+            lastError = error;
+            if (attempt + 1 < maxAttempts) {
+                await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+            }
+        }
+    }
+
+    throw lastError;
+};
+
 const supabase = createClient(supabaseUrl, supabaseServiceKey, {
     auth: {
         autoRefreshToken: false,
@@ -18,6 +38,7 @@ const supabase = createClient(supabaseUrl, supabaseServiceKey, {
         schema: 'public'
     },
     global: {
+        fetch: fetchWithReadRetry,
         headers: {
             'x-my-custom-header': 'totalprod-api',
             'x-client-info': 'totalprod/1.0.0'

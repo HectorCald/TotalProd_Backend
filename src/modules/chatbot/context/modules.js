@@ -4,7 +4,7 @@ const MODULES_CONTEXT = [
     title: 'Inicio',
     section: 'PRINCIPAL',
     route: '/home',
-    description: 'Pantalla principal con resumen de ventas, pedidos y gastos del mes o del día, gráficos generales y accesos rápidos a los módulos.',
+    description: 'Pantalla principal con resumen de ventas, gastos y deudas por fecha, además de resúmenes anuales de ventas, pedidos y gastos por mes.',
     filters: [
       { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
     ],
@@ -12,10 +12,34 @@ const MODULES_CONTEXT = [
       {
         id: 'balance.resumenGeneral',
         name: 'Resumen general de ventas, gastos y deudas',
-        description: 'Obtiene totales acumulados de ventas (desglosadas por método de pago: efectivo, qr, transferencia, credito), gastos y saldo pendiente de deudas de la sucursal.',
+        description: 'Obtiene totales acumulados de ventas (desglosadas por método de pago: efectivo, qr, transferencia, credito), gastos y saldo pendiente de deudas de la sucursal en un rango de fechas.',
         acceptedFilters: ['fecha'],
         supportsDetail: false,
-        returns: 'ventas (total y porMetodo), gastos (total y porMetodo) y deudas (saldoTotal)'
+        returns: 'ventas {total, porMetodo}, gastos {total, porMetodo} y deudas {saldoTotal}'
+      },
+      {
+        id: 'movimientosAlmacen.getVentasAnuales',
+        name: 'Resumen anual de ventas',
+        description: 'Obtiene el resumen mensual de ventas del año actual y distribución por categorías del mes en curso.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Ventas agrupadas por mes del año y resumen por categorías'
+      },
+      {
+        id: 'pedidosAlmacen.getPedidosAnuales',
+        name: 'Resumen anual de pedidos',
+        description: 'Obtiene la cantidad y monto mensual de pedidos de almacén del año.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Pedidos de almacén agrupados por mes'
+      },
+      {
+        id: 'gastos.getGastosAnuales',
+        name: 'Resumen anual de gastos',
+        description: 'Obtiene el resumen mensual de gastos del año.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Gastos agrupados por mes del año'
       }
     ]
   },
@@ -24,18 +48,35 @@ const MODULES_CONTEXT = [
     title: 'Balance',
     section: 'PRINCIPAL',
     route: '/balance',
-    description: 'Resumen financiero del negocio para consultar balances, ingresos, egresos, ventas, gastos y resultados económicos.',
+    description: 'Resumen financiero del negocio para consultar balances, ingresos (ventas), egresos (gastos), deudas pendientes, Top 10 mejores clientes compradores y Top 10 productos más vendidos.',
     filters: [
-      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'estado', title: 'Estado de movimientos para rankings', type: 'select', options: ['finalizado', 'anulado'] }
     ],
     methods: [
       {
         id: 'balance.resumenGeneral',
         name: 'Resumen financiero general',
-        description: 'Obtiene totales de ventas, gastos (por método de pago) y deudas pendientes de la sucursal filtrados opcionalmente por fecha.',
+        description: 'Obtiene totales de ventas y gastos (desglosados por método de pago: efectivo, qr, transferencia, tarjeta, credito) y el saldo pendiente de deudas de la sucursal filtrados opcionalmente por fecha.',
         acceptedFilters: ['fecha'],
         supportsDetail: false,
-        returns: 'ventas (total y porMetodo), gastos (total y porMetodo) y deudas (saldoTotal)'
+        returns: 'ventas {total, porMetodo}, gastos {total, porMetodo} y deudas {saldoTotal}'
+      },
+      {
+        id: 'movimientosAlmacen.getTopClientesCompradores',
+        name: 'Top 10 mejores clientes compradores',
+        description: 'Obtiene el ranking de los 10 mejores clientes (quién compró más en almacén) con su nombre, monto total comprado en Bs. y cantidad de compras realizadas, filtrable por rango de fechas y estado.',
+        acceptedFilters: ['fecha', 'estado'],
+        supportsDetail: false,
+        returns: 'top_clientes [{name, total, compras}] ordenado de mayor a menor monto total'
+      },
+      {
+        id: 'movimientosAlmacen.getTopProductosVendidos',
+        name: 'Top 10 productos más vendidos',
+        description: 'Obtiene el ranking de los 10 productos más vendidos en almacén con su nombre y cantidad total vendida, filtrable por rango de fechas y estado.',
+        acceptedFilters: ['fecha', 'estado'],
+        supportsDetail: false,
+        returns: 'top_productos [{name, cantidad}] ordenado de mayor a menor cantidad'
       }
     ]
   },
@@ -102,7 +143,8 @@ const MODULES_CONTEXT = [
       { id: 'search', title: 'Buscar producto por nombre o código', type: 'text' },
       { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['name_asc', 'name_desc', 'stock_desc', 'stock_asc', 'stock_gt_0'] },
       { id: 'category_name', title: 'Categoría de almacén', type: 'text' },
-      { id: 'fecha', title: 'Rango de fechas (para top vendidos)', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
+      { id: 'fecha', title: 'Rango de fechas (para top vendidos)', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'estado', title: 'Estado de ventas (para top vendidos)', type: 'select', options: ['finalizado', 'anulado'] }
     ],
     methods: [
       {
@@ -116,10 +158,10 @@ const MODULES_CONTEXT = [
       {
         id: 'movimientosAlmacen.getTopProductosVendidos',
         name: 'Top 10 productos más vendidos',
-        description: 'Obtiene los 10 productos más vendidos en almacén, opcionalmente filtrados por rango de fechas.',
-        acceptedFilters: ['fecha'],
+        description: 'Obtiene los 10 productos más vendidos en almacén con cantidades vendidas, filtrable por rango de fechas y estado.',
+        acceptedFilters: ['fecha', 'estado'],
         supportsDetail: false,
-        returns: 'Top 10 productos vendidos con cantidades'
+        returns: 'top_productos [{name, cantidad}]'
       }
     ]
   },
@@ -181,19 +223,19 @@ const MODULES_CONTEXT = [
       },
       {
         id: 'movimientosAlmacen.getTopClientesCompradores',
-        name: 'Top 10 clientes compradores',
-        description: 'Obtiene el ranking de los 10 clientes con mayor monto de compra en almacén, filtrable por rango de fechas.',
+        name: 'Top 10 mejores clientes compradores',
+        description: 'Obtiene el ranking de los 10 mejores clientes con mayor monto de compra y cantidad de compras en almacén, filtrable por rango de fechas y estado.',
         acceptedFilters: ['fecha', 'estado'],
         supportsDetail: false,
-        returns: 'Top 10 clientes con monto total y cantidad de compras'
+        returns: 'top_clientes [{name, total, compras}]'
       },
       {
         id: 'movimientosAlmacen.getTopProductosVendidos',
         name: 'Top 10 productos vendidos',
-        description: 'Obtiene los 10 productos más vendidos en almacén, filtrable por fecha.',
+        description: 'Obtiene los 10 productos más vendidos en almacén, filtrable por fecha y estado.',
         acceptedFilters: ['fecha', 'estado'],
         supportsDetail: false,
-        returns: 'Top 10 productos más vendidos'
+        returns: 'top_productos [{name, cantidad}]'
       },
       {
         id: 'movimientosAlmacen.getVentasAnuales',
@@ -320,21 +362,40 @@ const MODULES_CONTEXT = [
     title: 'Clientes',
     section: 'GESTIÓN',
     route: '/clientes',
-    description: 'Registro, listado, ubicación en mapa, tarifas y datos de contacto de clientes.',
+    description: 'Registro, listado, ubicación en mapa, tarifas, deuda acumulada, ranking de mejores clientes compradores y datos de contacto.',
     filters: [
-      { id: 'is_active', title: 'Estado', type: 'select', options: ['true', 'false'] },
+      { id: 'is_active', title: 'Estado de cliente', type: 'select', options: ['true', 'false'] },
       { id: 'search', title: 'Buscar cliente por nombre, teléfono o descripción', type: 'text' },
-      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['asc', 'desc'] }
+      { id: 'sort_order', title: 'Ordenamiento de listado', type: 'select', options: ['asc', 'desc'] },
+      { id: 'cliente_nombre', title: 'Nombre del cliente (para saldo de deuda)', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas (para ranking de mejores clientes)', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'estado', title: 'Estado de venta (para ranking de mejores clientes)', type: 'select', options: ['finalizado', 'anulado'] }
     ],
     methods: [
       {
         id: 'clients.getAll',
         name: 'Consultar clientes filtrados',
-        description: 'Consulta clientes filtrando por nombre/teléfono/descripción, estado activo/inactivo y orden. Con incluir_detalle=true incluye también el saldo pendiente total de deuda de cada cliente.',
+        description: 'Consulta clientes filtrando por nombre/teléfono/descripción, estado activo/inactivo y orden alfabético. Con incluir_detalle=true incluye también el saldo pendiente total de deuda de cada cliente.',
         acceptedFilters: ['search', 'is_active', 'sort_order'],
         supportsDetail: true,
         detailMethod: 'deudas.getSaldoPendienteByCliente (calcula el saldo pendiente total de deudas del cliente)',
         returns: 'name, phone, description, description_location, location, total_orders, fee_porcentaje, is_active, created_at y saldo_pendiente_deuda si incluir_detalle=true'
+      },
+      {
+        id: 'movimientosAlmacen.getTopClientesCompradores',
+        name: 'Top 10 mejores clientes compradores',
+        description: 'Obtiene el ranking de los 10 mejores clientes compradores en almacén con mayor monto comprado y cantidad de compras en un rango de fechas.',
+        acceptedFilters: ['fecha', 'estado'],
+        supportsDetail: false,
+        returns: 'top_clientes [{name, total, compras}] ordenado de mayor a menor monto total'
+      },
+      {
+        id: 'deudas.getSaldoPendienteByCliente',
+        name: 'Saldo pendiente total de un cliente',
+        description: 'Calcula el saldo pendiente total exacto de todas las deudas de un cliente específico por su nombre.',
+        acceptedFilters: ['cliente_nombre'],
+        supportsDetail: false,
+        returns: 'cliente y saldo_pendiente_total'
       }
     ]
   },

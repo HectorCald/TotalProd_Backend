@@ -1069,10 +1069,13 @@ const METODOS_GET = {
     onProgress?.('Consultando top 10 clientes compradores...');
     const res = await movimientosAlmacen.getTopClientesCompradores(branchId, filtroFecha, filtros.estado || 'finalizado');
     if (res?.success === false) throw new Error(res.message || 'Error al obtener top clientes');
+    const topClientes = Array.isArray(res?.data)
+      ? res.data.map(({ id, ...resto }) => resto)
+      : [];
     return {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
-      top_clientes: Array.isArray(res?.data) ? res.data : []
+      top_clientes: topClientes
     };
   },
 
@@ -1082,10 +1085,13 @@ const METODOS_GET = {
     onProgress?.('Consultando top 10 productos más vendidos...');
     const res = await movimientosAlmacen.getTopProductosVendidos(branchId, filtroFecha, filtros.estado || 'finalizado');
     if (res?.success === false) throw new Error(res.message || 'Error al obtener top productos');
+    const topProductos = Array.isArray(res?.data)
+      ? res.data.map(({ id, ...resto }) => resto)
+      : [];
     return {
       rango_fecha: rangoInfo,
       filtros_aplicados: filtros,
-      top_productos: Array.isArray(res?.data) ? res.data : []
+      top_productos: topProductos
     };
   },
 
