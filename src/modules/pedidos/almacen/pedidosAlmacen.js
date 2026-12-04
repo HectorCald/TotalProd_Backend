@@ -756,6 +756,186 @@ class pedidosAlmacen {
     }
   }
 
+  static async _getPedidoParaSalida(pedidoId, sucuId, mensajeSucursal) {
+    const { data: pedido, error: pedidoError } = await supabase
+      .from('pedidos_almacen')
+      .select('id, estado, sucursal_id, sucursal_destino_id, movimiento_salida_id')
+      .eq('id', pedidoId)
+      .single();
+
+    if (pedidoError) {
+      if (pedidoError.code === 'PGRST116') {
+        return { error: { success: false, message: 'Pedido no encontrado', status: 404 } };
+      }
+      throw new Error(`Error al obtener el pedido: ${pedidoError.message}`);
+    }
+
+    if (sucuId && String(pedido.sucursal_destino_id) !== String(sucuId)) {
+      return {
+        error: {
+          success: false,
+          message: mensajeSucursal,
+          status: 403
+        }
+      };
+    }
+
+    return { pedido };
+  }
+
+  // Vincular una salida existente por código de movimiento y marcar el pedido como Entregado
+  static async vincularSalida(pedidoId, codigoMovimiento, sucuId = null) {
+    try {
+      if (!pedidoId) {
+        throw new Error('ID del pedido es requerido');
+      }
+
+      const cleanCodigo = String(codigoMovimiento || '')
+        .trim()
+        .replace(/^#/, '')
+        .toUpperCase();
+
+      if (!cleanCodigo) {
+        throw new Error('El código del movimiento es requerido');
+      }
+
+      const { pedido, error: accesoError } = await this._getPedidoParaSalida(
+        pedidoId,
+        sucuId,
+        'Solo la sucursal encargada de la entrega puede vincular una salida'
+      );
+      if (accesoError) return accesoError;
+
+      if (pedido.estado !== 'Pendiente') {
+        return {
+          success: false,
+          message: 'Solo se puede vincular una salida a pedidos en estado Pendiente'
+        };
+      }
+
+      const { data: movimiento, error: movimientoError } = await supabase
+        .from('movimientos_almacen')
+        .select('id, codigo, type, estado, sucu_id')
+        .eq('codigo', cleanCodigo)
+        .limit(1)
+        .maybeSingle();
+
+      if (movimientoError) {
+        throw new Error(`Error al buscar el movimiento: ${movimientoError.message}`);
+      }
+
+      if (!movimiento) {
+        return {
+          success: false,
+          message: `No se encontró ningún movimiento con el código ${cleanCodigo}`
+        };
+      }
+
+      if (movimiento.type !== 'salida') {
+        return {
+          success: false,
+          message: 'El código ingresado no corresponde a un movimiento de salida'
+        };
+      }
+
+      if (movimiento.estado === 'anulado') {
+        return {
+          success: false,
+          message: 'No se puede vincular una salida anulada'
+        };
+      }
+
+      if (String(movimiento.sucu_id) !== String(pedido.sucursal_destino_id)) {
+        return {
+          success: false,
+          message: 'La salida no pertenece a la sucursal que realiza la entrega'
+        };
+      }
+
+      const { data: pedidoVinculado, error: vinculadoError } = await supabase
+        .from('pedidos_almacen')
+        .select('id, codigo, numero_pedido')
+        .eq('movimiento_salida_id', movimiento.id)
+        .neq('id', pedidoId)
+        .limit(1)
+        .maybeSingle();
+
+      if (vinculadoError) {
+        throw new Error(`Error al verificar la salida: ${vinculadoError.message}`);
+      }
+
+      if (pedidoVinculado) {
+        const refPedido = pedidoVinculado.codigo || `#${pedidoVinculado.numero_pedido || pedidoVinculado.id}`;
+        return {
+          success: false,
+          message: `Esta salida ya está vinculada al pedido ${refPedido}`
+        };
+      }
+
+      const updateResult = await this.updateEstado(pedidoId, 'Entregado', movimiento.id);
+      if (!updateResult.success) {
+        return updateResult;
+      }
+
+      return {
+        ...updateResult,
+        message: 'Salida vinculada correctamente'
+      };
+    } catch (error) {
+      console.error('Error en pedidosAlmacen.vincularSalida:', error);
+      return {
+        success: false,
+        message: error.message
+      };
+    }
+  }
+
+  // Desvincular la salida asociada a un pedido y devolverlo a estado Pendiente sin anular el movimiento
+  static async desvincularSalida(pedidoId, sucuId = null) {
+    try {
+      if (!pedidoId) {
+        throw new Error('ID del pedido es requerido');
+      }
+
+      const { pedido, error: accesoError } = await this._getPedidoParaSalida(
+        pedidoId,
+        sucuId,
+        'Solo la sucursal encargada de la entrega puede desvincular la salida'
+      );
+      if (accesoError) return accesoError;
+
+      if (pedido.estado !== 'Entregado') {
+        return {
+          success: false,
+          message: 'Solo se puede desvincular la salida de pedidos en estado Entregado'
+        };
+      }
+
+      if (!pedido.movimiento_salida_id) {
+        return {
+          success: false,
+          message: 'El pedido no tiene una salida vinculada'
+        };
+      }
+
+      const updateResult = await this.updateEstado(pedidoId, 'Pendiente', null);
+      if (!updateResult.success) {
+        return updateResult;
+      }
+
+      return {
+        ...updateResult,
+        message: 'Salida desvinculada correctamente'
+      };
+    } catch (error) {
+      console.error('Error en pedidosAlmacen.desvincularSalida:', error);
+      return {
+        success: false,
+        message: error.message
+      };
+    }
+  }
+
   // Incrementar el contador de pedidos en una sucursal
   static async incrementarTotalPedidosSucursal(sucursalId) {
     try {

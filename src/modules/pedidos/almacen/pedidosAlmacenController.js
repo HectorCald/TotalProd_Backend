@@ -243,6 +243,38 @@ class pedidosAlmacenController {
     });
   }
 
+  // Vincular salida existente al pedido por código de movimiento
+  static async vincularSalida(req, res) {
+    const { id } = req.params;
+    const { codigo } = req.body;
+    const sucuId = req.headers['x-sucu-id'] || req.query.sucu_id || req.body.sucu_id || req.user?.sucu_id || null;
+
+    if (!codigo || !String(codigo).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'El código del movimiento es requerido'
+      });
+    }
+
+    return pedidosAlmacenController._handleRequest(res, 'vincularSalida', req, async () => {
+      return await pedidosAlmacen.vincularSalida(id, codigo, sucuId);
+    }, {
+      validatePedidoId: true
+    });
+  }
+
+  // Desvincular salida asociada al pedido sin anular el movimiento
+  static async desvincularSalida(req, res) {
+    const { id } = req.params;
+    const sucuId = req.headers['x-sucu-id'] || req.query.sucu_id || req.body?.sucu_id || req.user?.sucu_id || null;
+
+    return pedidosAlmacenController._handleRequest(res, 'desvincularSalida', req, async () => {
+      return await pedidosAlmacen.desvincularSalida(id, sucuId);
+    }, {
+      validatePedidoId: true
+    });
+  }
+
 }
 
 module.exports = pedidosAlmacenController;

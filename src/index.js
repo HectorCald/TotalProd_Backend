@@ -35,6 +35,7 @@ const conteosRoutes = require('./modules/conteos/conteosRoutes');
 const cotizacionesRoutes = require('./modules/cotizaciones/cotizacionesRoutes');
 const empresaRoutes = require('./modules/empresa/empresaRoutes');
 const cargosRoutes = require('./modules/cargos/cargosRoutes');
+const chatbotRoutes = require('./modules/chatbot/chatbotRoutes');
 
 // Middleware
 app.use(cors(corsOptions));
@@ -89,6 +90,7 @@ apiRouter.use('/pagos-damabrava', pagosDamabravaRoutes);
 apiRouter.use('/conteos', conteosRoutes);
 apiRouter.use('/cotizaciones', cotizacionesRoutes);
 apiRouter.use('/empresas', empresaRoutes);
+apiRouter.use('/chatbot', chatbotRoutes);
 
 // Usar rutas API
 app.use('/api', apiRouter);

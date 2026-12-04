@@ -15,5 +15,7 @@ router.get('/:id', pedidosAlmacenController.getById);
 router.put('/:id', pedidosAlmacenController.update);
 router.delete('/:id', pedidosAlmacenController.delete);
 router.patch('/:id/estado', pedidosAlmacenController.updateEstado);
+router.patch('/:id/vincular-salida', pedidosAlmacenController.vincularSalida);
+router.patch('/:id/desvincular-salida', pedidosAlmacenController.desvincularSalida);
 
 module.exports = router;

@@ -381,6 +381,64 @@ class EmailService {
     `;
   }
 
+  // Alerta cuando el modelo del chatbot deja de ser gratuito o falla críticamente
+  async sendChatbotModelAlert({ toEmail = 'hi.hector20@gmail.com', modelo, motivo, detalle }) {
+    const fecha = new Date().toLocaleString('es-ES', {
+      timeZone: 'America/La_Paz',
+      dateStyle: 'long',
+      timeStyle: 'medium'
+    });
+
+    const emailData = {
+      sender: {
+        name: 'TotalProd Chatbot',
+        email: process.env.FROM_EMAIL || 'hi.hector20@gmail.com'
+      },
+      to: [
+        {
+          email: toEmail,
+          name: 'Héctor'
+        }
+      ],
+      subject: `⚠️ Alerta Chatbot TotalProd: ${motivo}`,
+      htmlContent: `
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+          <meta charset="UTF-8">
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background: #f8fafc; color: #1e293b; padding: 20px; margin: 0; }
+            .container { max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px; }
+            .badge { display: inline-block; background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 4px 10px; text-transform: uppercase; margin-bottom: 12px; }
+            h1 { font-size: 19px; margin: 0 0 8px 0; color: #0f172a; }
+            .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; font-size: 13px; margin-top: 14px; }
+            .row { margin: 6px 0; }
+            .footer { margin-top: 20px; font-size: 12px; color: #94a3b8; text-align: center; }
+          </style>
+        </head>
+        <body>
+          <div class="container">
+            <span class="badge">Consultas detenidas automáticamente</span>
+            <h1>Alerta en el modelo del Chatbot (Carlos)</h1>
+            <p style="font-size: 13px; color: #475569; margin: 0;">
+              Se detuvieron todas las consultas del chatbot para evitar consumo de saldo.
+            </p>
+            <div class="box">
+              <div class="row"><strong>Modelo:</strong> ${modelo || 'No especificado'}</div>
+              <div class="row"><strong>Motivo:</strong> ${motivo || 'Error del modelo'}</div>
+              <div class="row"><strong>Detalle técnico:</strong> ${detalle || 'Sin detalle adicional'}</div>
+              <div class="row"><strong>Fecha (Bolivia):</strong> ${fecha}</div>
+            </div>
+            <div class="footer">TotalProd &bull; Monitoreo automático de Chatbot</div>
+          </div>
+        </body>
+        </html>
+      `
+    };
+
+    return this.sendEmail(emailData);
+  }
+
   // Método para verificar la conexión de la API
   async verifyConnection() {
     try {

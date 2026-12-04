@@ -1,0 +1,526 @@
+const MODULES_CONTEXT = [
+  {
+    id: 'home',
+    title: 'Inicio',
+    section: 'PRINCIPAL',
+    route: '/home',
+    description: 'Pantalla principal con resumen de ventas, pedidos y gastos del mes o del día, gráficos generales y accesos rápidos a los módulos.',
+    filters: [
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
+    ],
+    methods: [
+      {
+        id: 'balance.resumenGeneral',
+        name: 'Resumen general de ventas, gastos y deudas',
+        description: 'Obtiene totales acumulados de ventas (desglosadas por método de pago: efectivo, qr, transferencia, credito), gastos y saldo pendiente de deudas de la sucursal.',
+        acceptedFilters: ['fecha'],
+        supportsDetail: false,
+        returns: 'ventas (total y porMetodo), gastos (total y porMetodo) y deudas (saldoTotal)'
+      }
+    ]
+  },
+  {
+    id: 'balance',
+    title: 'Balance',
+    section: 'PRINCIPAL',
+    route: '/balance',
+    description: 'Resumen financiero del negocio para consultar balances, ingresos, egresos, ventas, gastos y resultados económicos.',
+    filters: [
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
+    ],
+    methods: [
+      {
+        id: 'balance.resumenGeneral',
+        name: 'Resumen financiero general',
+        description: 'Obtiene totales de ventas, gastos (por método de pago) y deudas pendientes de la sucursal filtrados opcionalmente por fecha.',
+        acceptedFilters: ['fecha'],
+        supportsDetail: false,
+        returns: 'ventas (total y porMetodo), gastos (total y porMetodo) y deudas (saldoTotal)'
+      }
+    ]
+  },
+  {
+    id: 'ruta-comercial',
+    title: 'Ruta Comercial',
+    section: 'PRINCIPAL',
+    route: '/ruta-comercial',
+    description: 'Planificación, visualización en mapa y seguimiento de rutas comerciales de visitas o entregas a clientes.',
+    filters: [],
+    methods: []
+  },
+  {
+    id: 'recursos-humanos',
+    title: 'Recursos Humanos',
+    section: 'PRINCIPAL',
+    route: '/recursos-humanos',
+    description: 'Gestión del equipo de trabajo, empleados, cargos, permisos de acciones, módulos asignados y estructura organizacional.',
+    submodules: [
+      { id: 'personal', title: 'Personal', route: '/recursos-humanos/personal', description: 'Registro, edición, activación, consulta de empleados, sus permisos (crear, eliminar, editar, anular, reemplazar, info, sucursales, offline), cargo, módulos asignados y superior inmediato.' },
+      { id: 'organigrama', title: 'Organigrama', route: '/recursos-humanos/organigrama', description: 'Visualización jerárquica de cargos, dependencias y estructura de reportes del personal.' }
+    ],
+    filters: [
+      { id: 'search', title: 'Buscar por nombre, apellido, correo, sucursal o cargo', type: 'text' },
+      { id: 'is_active', title: 'Estado', type: 'select', options: ['true', 'false'] }
+    ],
+    methods: [
+      {
+        id: 'personal.getAll',
+        name: 'Consultar personal, permisos y módulos',
+        description: 'Consulta empleados de la empresa filtrando por nombre/cargo/correo o estado activo/inactivo. Devuelve todos los datos reales del empleado incluyendo sus permisos (crear, eliminar, editar, anular, reemplazar, info, sucursales, offline) y los módulos/submódulos asignados a su cargo.',
+        acceptedFilters: ['search', 'is_active'],
+        supportsDetail: false,
+        returns: 'nombre, email, phone, cargo, sucursal, superior_inmediato, is_active, created_at, permisos {crear, eliminar, editar, anular, reemplazar, info, sucursales, offline}, modulos_asignados [{modulo, accion}]'
+      }
+    ]
+  },
+  {
+    id: 'almacen',
+    title: 'Almacén General',
+    section: 'INVENTARIO',
+    route: '/almacen',
+    description: 'Operaciones de inventario y comercialización de productos terminados en almacén.',
+    submodules: [
+      { id: 'almacen-salidas', title: 'Venta', route: '/almacen/salidas', description: 'Registrar ventas o salidas de productos desde el almacén general.' },
+      { id: 'almacen-entradas', title: 'Nuevo Ingreso', route: '/almacen/entradas', description: 'Registrar ingresos o entradas de stock al almacén general.' },
+      { id: 'almacen-pedidos', title: 'Nuevo Pedido', route: '/almacen/pedidos', description: 'Crear nuevos pedidos de productos de almacén.' },
+      { id: 'almacen-cotizar', title: 'Nueva Cotización', route: '/almacen/cotizar', description: 'Generar nuevas cotizaciones de productos para clientes.' },
+      { id: 'almacen-gestionar', title: 'Inventario', route: '/almacen/gestionar', description: 'Ver, crear, editar y controlar el stock, precios, recetas y catálogo de productos del almacén.' }
+    ],
+    filters: [
+      { id: 'search', title: 'Buscar producto por nombre o código', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['name_asc', 'name_desc', 'stock_desc', 'stock_asc', 'stock_gt_0'] },
+      { id: 'category_name', title: 'Categoría de almacén', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas (para top vendidos)', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' }
+    ],
+    methods: [
+      {
+        id: 'productsAlmacen.getAll',
+        name: 'Consultar inventario de almacén filtrado',
+        description: 'Consulta productos del almacén en SQL aplicando búsqueda, ordenamiento (ej. stock_desc, stock_gt_0) y categoría.',
+        acceptedFilters: ['search', 'sort_order', 'category_name'],
+        supportsDetail: false,
+        returns: 'name, description, codigo_barras, stock, stock_minimo, costo_produccion, grup, categorias, es_asociado, precios [{tipo, valor}], receta [{descripcion, ingredientes}] y totales (stock_total_coincidencias, sin_stock, bajo_stock_minimo)'
+      },
+      {
+        id: 'movimientosAlmacen.getTopProductosVendidos',
+        name: 'Top 10 productos más vendidos',
+        description: 'Obtiene los 10 productos más vendidos en almacén, opcionalmente filtrados por rango de fechas.',
+        acceptedFilters: ['fecha'],
+        supportsDetail: false,
+        returns: 'Top 10 productos vendidos con cantidades'
+      }
+    ]
+  },
+  {
+    id: 'materia-prima',
+    title: 'Materia Prima',
+    section: 'INVENTARIO',
+    route: '/materia-prima',
+    description: 'Control de insumos, acopio y materiales usados para producción.',
+    submodules: [
+      { id: 'acopio-entradas', title: 'Nuevo Ingreso', route: '/materia-prima/entradas', description: 'Registrar ingresos o compras de materia prima e insumos.' },
+      { id: 'acopio-salidas', title: 'Nueva Salida', route: '/materia-prima/salidas', description: 'Registrar salidas o consumo de materia prima.' },
+      { id: 'acopio-pedidos', title: 'Nuevo Pedido', route: '/materia-prima/pedidos', description: 'Crear pedidos de abastecimiento de materia prima.' },
+      { id: 'acopio-gestionar', title: 'Inventario', route: '/materia-prima/gestionar', description: 'Gestionar stock, catálogo, recetas y unidades de medida de materia prima.' }
+    ],
+    filters: [
+      { id: 'search', title: 'Buscar insumo por nombre', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['name_asc', 'name_desc', 'stock_desc', 'stock_asc'] },
+      { id: 'category_name', title: 'Categoría de materia prima', type: 'text' }
+    ],
+    methods: [
+      {
+        id: 'productsAcopio.getAll',
+        name: 'Consultar materia prima filtrada',
+        description: 'Consulta insumos de materia prima en SQL aplicando búsqueda, ordenamiento y categoría.',
+        acceptedFilters: ['search', 'sort_order', 'category_name'],
+        supportsDetail: false,
+        returns: 'name, description, stock, stock_minimo, unidad, unidad_codigo, categoria, recetas [{descripcion, ingredientes}]'
+      }
+    ]
+  },
+  {
+    id: 'movimientos',
+    title: 'Movimientos',
+    section: 'REGISTROS Y PEDIDOS',
+    route: '/movimientos',
+    description: 'Historial y seguimiento de entradas, salidas y ventas registradas.',
+    submodules: [
+      { id: 'movimientos-almacen', title: 'Almacén', route: '/movimientos/almacen', description: 'Historial de movimientos, ventas e ingresos de productos de almacén.' },
+      { id: 'movimientos-acopio', title: 'Materia Prima', route: '/movimientos/acopio', description: 'Historial de entradas y salidas de materia prima.' }
+    ],
+    filters: [
+      { id: 'tipo', title: 'Tipo de movimiento', type: 'select', options: ['entrada', 'salida', 'transferencia'] },
+      { id: 'estado', title: 'Estado', type: 'select', options: ['finalizado', 'anulado'] },
+      { id: 'cliente_nombre', title: 'Nombre del cliente', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por producto', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'movimientosAlmacen.getAll',
+        name: 'Consultar movimientos de almacén filtrados',
+        description: 'Consulta movimientos de almacén en SQL recorriendo de 30 en 30. IMPORTANTE: por defecto solo trae cabecera SIN los productos. Si el usuario pregunta QUÉ productos se vendieron o ingresaron, usar incluir_detalle=true para ejecutar movimientosAlmacen.getById.',
+        acceptedFilters: ['tipo', 'estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
+        supportsDetail: true,
+        detailMethod: 'movimientosAlmacen.getById (obtiene productos, cantidades, precios, subtotales, concepto, observaciones, descuento, aumento y deudas/pedidos asociados)',
+        returns: 'type, estado, fecha, numero_orden, concepto, observaciones, descuento, aumento, porcentaje, total, metodo_pago, tipo_precio, cliente, proveedor, sucursal, responsable y productos si incluir_detalle=true'
+      },
+      {
+        id: 'movimientosAlmacen.getTopClientesCompradores',
+        name: 'Top 10 clientes compradores',
+        description: 'Obtiene el ranking de los 10 clientes con mayor monto de compra en almacén, filtrable por rango de fechas.',
+        acceptedFilters: ['fecha', 'estado'],
+        supportsDetail: false,
+        returns: 'Top 10 clientes con monto total y cantidad de compras'
+      },
+      {
+        id: 'movimientosAlmacen.getTopProductosVendidos',
+        name: 'Top 10 productos vendidos',
+        description: 'Obtiene los 10 productos más vendidos en almacén, filtrable por fecha.',
+        acceptedFilters: ['fecha', 'estado'],
+        supportsDetail: false,
+        returns: 'Top 10 productos más vendidos'
+      },
+      {
+        id: 'movimientosAlmacen.getVentasAnuales',
+        name: 'Resumen anual de ventas',
+        description: 'Obtiene resumen mensual de ventas del año y categorías del mes actual.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Resumen anual por mes y categorías'
+      },
+      {
+        id: 'movimientosAlmacen.getResumenBalance',
+        name: 'Total de ventas de almacén',
+        description: 'Calcula el total de ventas o entradas de almacén por método de pago en un rango de fechas.',
+        acceptedFilters: ['tipo', 'estado', 'fecha'],
+        supportsDetail: false,
+        returns: 'Monto total y desglose por método de pago'
+      },
+      {
+        id: 'movimientosAcopio.getAll',
+        name: 'Consultar movimientos de materia prima filtrados',
+        description: 'Consulta movimientos de materia prima en SQL filtrando por tipo, estado, fecha y búsqueda. Incluye producto, cantidad, unidad, proveedor, cliente y responsable.',
+        acceptedFilters: ['tipo', 'estado', 'fecha', 'search', 'sort_order'],
+        supportsDetail: false,
+        returns: 'type, estado, fecha, producto, cantidad, unidad, total, metodo_pago, observaciones, proveedor, cliente, sucursal, responsable'
+      }
+    ]
+  },
+  {
+    id: 'pedidos',
+    title: 'Pedidos',
+    section: 'REGISTROS Y PEDIDOS',
+    route: '/pedidos',
+    description: 'Gestión, seguimiento y estado de entrega o ingreso de pedidos.',
+    submodules: [
+      { id: 'pedidos-almacen', title: 'Almacén', route: '/pedidos/almacen', description: 'Lista y seguimiento de pedidos de productos de almacén.' },
+      { id: 'pedidos-acopio', title: 'Materia Prima', route: '/pedidos/acopio', description: 'Lista y seguimiento de pedidos de materia prima.' }
+    ],
+    filters: [
+      { id: 'estado', title: 'Estado del pedido', type: 'select', options: ['Pendiente', 'Entregado', 'Completado'] },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por código o producto', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'pedidosAlmacen.getAll',
+        name: 'Consultar pedidos de almacén filtrados',
+        description: 'Consulta pedidos de almacén en SQL. Por defecto trae cabecera; usar incluir_detalle=true si el usuario pregunta qué productos incluye cada pedido.',
+        acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
+        supportsDetail: true,
+        detailMethod: 'pedidosAlmacen.getProductos (obtiene los productos, cantidades y precios de cada pedido por ID)',
+        returns: 'codigo, numero_pedido, estado, fecha, fecha_entregado, observaciones, metodo_pago, total, cliente, responsable y productos si incluir_detalle=true'
+      },
+      {
+        id: 'pedidosAlmacen.getPedidosAnuales',
+        name: 'Resumen anual de pedidos',
+        description: 'Obtiene la cantidad y monto mensual de pedidos del año.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Pedidos agrupados por mes'
+      },
+      {
+        id: 'pedidosAcopio.getAll',
+        name: 'Consultar pedidos de materia prima filtrados',
+        description: 'Consulta pedidos de materia prima en SQL filtrando por estado, fecha y búsqueda.',
+        acceptedFilters: ['estado', 'fecha', 'search', 'sort_order'],
+        supportsDetail: false,
+        returns: 'codigo, estado, fecha, fecha_entregado, producto, cantidad, cantidad_entregada, observaciones, responsable'
+      }
+    ]
+  },
+  {
+    id: 'conteos',
+    title: 'Conteos',
+    section: 'REGISTROS Y PEDIDOS',
+    route: '/conteos',
+    description: 'Realización y registro de conteos físicos o arqueos de inventario para cuadrar stock.',
+    filters: [
+      { id: 'tipo', title: 'Tipo de conteo', type: 'select', options: ['almacen', 'acopio'] },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por código u observaciones', type: 'text' }
+    ],
+    methods: [
+      {
+        id: 'conteos.getAll',
+        name: 'Consultar conteos filtrados',
+        description: 'Consulta conteos físicos filtrando por tipo (almacen o acopio), fecha y búsqueda. Por defecto trae cabecera; usar incluir_detalle=true si pregunta qué productos o diferencias tuvo el conteo.',
+        acceptedFilters: ['tipo', 'fecha', 'search'],
+        supportsDetail: true,
+        detailMethod: 'conteos.getDetalles (obtiene productos contados, stock en sistema, físico y justificación por ID)',
+        returns: 'codigo, tipo, fecha, observaciones, responsable y detalles si incluir_detalle=true'
+      }
+    ]
+  },
+  {
+    id: 'cotizaciones',
+    title: 'Cotizaciones',
+    section: 'REGISTROS Y PEDIDOS',
+    route: '/cotizaciones',
+    description: 'Consulta, aprobación, seguimiento y cierre de cotizaciones emitidas a clientes.',
+    filters: [
+      { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'aprobada', 'completado', 'anulado'] },
+      { id: 'cliente_nombre', title: 'Nombre del cliente', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por código o producto', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'cotizaciones.getAll',
+        name: 'Consultar cotizaciones filtradas',
+        description: 'Consulta cotizaciones en SQL filtrando por estado, cliente_nombre, fecha y búsqueda. Por defecto trae cabecera; usar incluir_detalle=true si pregunta qué productos se cotizaron.',
+        acceptedFilters: ['estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
+        supportsDetail: true,
+        detailMethod: 'cotizaciones.getProductos (obtiene productos, cantidades y precio unitario por ID)',
+        returns: 'codigo, numero_cotizacion, estado, fecha, fecha_vencimiento, observaciones, descuento, aumento, total, cliente, responsable y productos si incluir_detalle=true'
+      }
+    ]
+  },
+  {
+    id: 'clientes',
+    title: 'Clientes',
+    section: 'GESTIÓN',
+    route: '/clientes',
+    description: 'Registro, listado, ubicación en mapa, tarifas y datos de contacto de clientes.',
+    filters: [
+      { id: 'is_active', title: 'Estado', type: 'select', options: ['true', 'false'] },
+      { id: 'search', title: 'Buscar cliente por nombre, teléfono o descripción', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['asc', 'desc'] }
+    ],
+    methods: [
+      {
+        id: 'clients.getAll',
+        name: 'Consultar clientes filtrados',
+        description: 'Consulta clientes filtrando por nombre/teléfono/descripción, estado activo/inactivo y orden.',
+        acceptedFilters: ['search', 'is_active', 'sort_order'],
+        supportsDetail: false,
+        returns: 'name, phone, description, description_location, location, total_orders, fee_porcentaje, is_active, created_at'
+      }
+    ]
+  },
+  {
+    id: 'proveedores',
+    title: 'Proveedores',
+    section: 'GESTIÓN',
+    route: '/proveedores',
+    description: 'Registro, listado, calificación y datos de contacto de proveedores.',
+    filters: [
+      { id: 'search', title: 'Buscar proveedor por nombre, teléfono o descripción', type: 'text' },
+      { id: 'proveedor_nombre', title: 'Nombre del proveedor (para últimas compras)', type: 'text' }
+    ],
+    methods: [
+      {
+        id: 'proveedores.getAll',
+        name: 'Consultar proveedores filtrados',
+        description: 'Consulta proveedores filtrando por nombre, teléfono o descripción.',
+        acceptedFilters: ['search'],
+        supportsDetail: false,
+        returns: 'name, phone, description, calification, created_at'
+      },
+      {
+        id: 'gastos.getUltimasComprasAcopioByProveedor',
+        name: 'Últimas compras a un proveedor',
+        description: 'Obtiene las últimas compras de materia prima y la cantidad total de compras registradas para un proveedor específico.',
+        acceptedFilters: ['proveedor_nombre'],
+        supportsDetail: false,
+        returns: 'total_compras_registradas y ultimas_compras'
+      }
+    ]
+  },
+  {
+    id: 'pagos',
+    title: 'Pagos',
+    section: 'FINANZAS',
+    route: '/pagos',
+    description: 'Registro y control de gastos y pagos realizados en la empresa o sucursal.',
+    filters: [
+      { id: 'metodo_pago', title: 'Método de pago', type: 'select', options: ['efectivo', 'transferencia', 'tarjeta', 'qr', 'credito'] },
+      { id: 'proveedor_nombre', title: 'Nombre del proveedor', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por concepto', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'gastos.getAll',
+        name: 'Consultar gastos y pagos filtrados',
+        description: 'Consulta gastos en SQL filtrando por método de pago, proveedor_nombre, fecha y concepto.',
+        acceptedFilters: ['metodo_pago', 'proveedor_nombre', 'fecha', 'search', 'sort_order'],
+        supportsDetail: false,
+        returns: 'concepto, monto, metodo_pago, fecha, proveedor, responsable, vinculado_pedido_acopio y monto_total_coincidencias'
+      },
+      {
+        id: 'gastos.getResumenBalance',
+        name: 'Total de gastos',
+        description: 'Calcula el monto total de gastos de la sucursal en un rango de fechas.',
+        acceptedFilters: ['fecha'],
+        supportsDetail: false,
+        returns: 'Total de gastos y desglose por método de pago'
+      },
+      {
+        id: 'gastos.getGastosAnuales',
+        name: 'Resumen anual de gastos',
+        description: 'Obtiene los gastos mensuales del año.',
+        acceptedFilters: [],
+        supportsDetail: false,
+        returns: 'Gastos agrupados por mes'
+      }
+    ]
+  },
+  {
+    id: 'deudas',
+    title: 'Deudas',
+    section: 'FINANZAS',
+    route: '/deudas',
+    description: 'Control de cuentas por cobrar o por pagar, saldos pendientes y abonos de deudas.',
+    filters: [
+      { id: 'estado', title: 'Estado de deuda', type: 'select', options: ['pendiente', 'pagada', 'vencida'] },
+      { id: 'cliente_nombre', title: 'Nombre del cliente', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'search', title: 'Buscar por concepto', type: 'text' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'deudas.getAll',
+        name: 'Consultar deudas filtradas',
+        description: 'Consulta deudas en SQL filtrando por estado, cliente_nombre, fecha y concepto. Por defecto trae cabecera; usar incluir_detalle=true si el usuario pregunta por abonos, pagos parciales o cuándo/cuánto abonó.',
+        acceptedFilters: ['estado', 'cliente_nombre', 'fecha', 'search', 'sort_order'],
+        supportsDetail: true,
+        detailMethod: 'deudas.getPagosParciales (obtiene historial de abonos/pagos parciales por ID de deuda)',
+        returns: 'concepto, monto_total, saldo_pendiente, estado, fecha_deuda, fecha_vencimiento, cliente, sucursal_destino, responsable y pagos_parciales si incluir_detalle=true'
+      },
+      {
+        id: 'deudas.getSaldoPendienteByCliente',
+        name: 'Saldo pendiente total de un cliente',
+        description: 'Calcula el saldo pendiente total exacto de todas las deudas de un cliente específico.',
+        acceptedFilters: ['cliente_nombre'],
+        supportsDetail: false,
+        returns: 'Saldo pendiente total del cliente'
+      },
+      {
+        id: 'deudas.getResumenBalance',
+        name: 'Total de saldo pendiente de deudas',
+        description: 'Calcula el saldo pendiente total acumulado en un rango de fechas.',
+        acceptedFilters: ['fecha'],
+        supportsDetail: false,
+        returns: 'Saldo pendiente total'
+      }
+    ]
+  },
+  {
+    id: 'Verificación',
+    title: 'Verificación',
+    section: 'DAMABRAVA',
+    route: '/damabrava/verificacion',
+    description: 'Revisión y verificación de registros de producción de Damabrava (todos los registros de producción de la empresa, por estado pendiente, verificado o Ingresado).',
+    filters: [
+      { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'verificado', 'Ingresado'] },
+      { id: 'search', title: 'Buscar por producto, responsable o lote', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'registrosProduccionDamabrava.getAll',
+        name: 'Consultar registros de producción Damabrava',
+        description: 'Consulta registros de producción de Damabrava en SQL filtrando por estado (pendiente = sin verificar, verificado, Ingresado), búsqueda, fecha y ordenamiento, recorriendo de 30 en 30.',
+        acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
+        supportsDetail: false,
+        returns: 'total_coincidencias, por_estado y registros (fecha, estado, proceso, lote, producto, sucursal, terminados, cantidad_verificada, envases_terminados, observaciones, responsable)'
+      }
+    ]
+  },
+  {
+    id: 'Mi Producción',
+    title: 'Mi Producción',
+    section: 'DAMABRAVA',
+    route: '/damabrava/mi_produccion',
+    description: 'Registro y seguimiento de la producción personal del usuario actual en Damabrava.',
+    filters: [
+      { id: 'estado', title: 'Estado', type: 'select', options: ['pendiente', 'verificado', 'Ingresado'] },
+      { id: 'search', title: 'Buscar por producto o lote', type: 'text' },
+      { id: 'fecha', title: 'Rango de fechas', type: 'date_range', format: '{ inicio: "YYYY-MM-DD", fin: "YYYY-MM-DD" }' },
+      { id: 'sort_order', title: 'Ordenamiento', type: 'select', options: ['fecha_desc', 'fecha_asc'] }
+    ],
+    methods: [
+      {
+        id: 'registrosProduccionDamabrava.getByUser',
+        name: 'Consultar mi producción Damabrava',
+        description: 'Consulta los registros de producción propios del usuario logueado en Damabrava, filtrando por estado, fecha y búsqueda.',
+        acceptedFilters: ['estado', 'search', 'fecha', 'sort_order'],
+        supportsDetail: false,
+        returns: 'total_coincidencias, por_estado y registros propios (fecha, estado, proceso, lote, producto, terminados, cantidad_verificada, observaciones)'
+      }
+    ]
+  },
+  {
+    id: 'Reglas',
+    title: 'Reglas',
+    section: 'DAMABRAVA',
+    route: '/damabrava/reglas',
+    description: 'Configuración y consulta de reglas y tarifas de producción (cernido, sellado, envasado, etiquetado) de Damabrava.',
+    filters: [
+      { id: 'search', title: 'Buscar por nombre de producto o palabra clave', type: 'text' }
+    ],
+    methods: [
+      {
+        id: 'reglasProduccionDamabrava.getAll',
+        name: 'Consultar reglas de producción Damabrava',
+        description: 'Obtiene las reglas y tarifas por proceso de Damabrava (generales, por producto o por gramaje).',
+        acceptedFilters: ['search'],
+        supportsDetail: false,
+        returns: 'general, contiene, producto, desde_gramaje, hasta_gramaje, cernido, sellado, envasado, etiquetado'
+      }
+    ]
+  },
+  {
+    id: 'Pagos',
+    title: 'Pagos (Damabrava)',
+    section: 'DAMABRAVA',
+    route: '/damabrava/pagos',
+    description: 'Cálculo, control y registro de pagos por producción en Damabrava.',
+    filters: [
+      { id: 'estado', title: 'Estado del pago', type: 'select', options: ['pendiente', 'pagado'] },
+      { id: 'search', title: 'Buscar por responsable o beneficiario', type: 'text' }
+    ],
+    methods: [
+      {
+        id: 'pagosDamabrava.getAll',
+        name: 'Consultar pagos de producción Damabrava',
+        description: 'Consulta pagos por producción de Damabrava filtrando por estado y beneficiario. Usar incluir_detalle=true si el usuario pregunta qué registros de producción se incluyeron en el pago.',
+        acceptedFilters: ['estado', 'search'],
+        supportsDetail: true,
+        detailMethod: 'pagosDamabrava.getRegistros (obtiene los registros de producción asociados al pago)',
+        returns: 'fecha, fecha_inicio, fecha_fin, estado, responsable, cernido, sellado, envasado, etiquetado, extras, descuento, aumento, total_produccion, total_con_ajustes y registros si incluir_detalle=true'
+      }
+    ]
+  }
+];
+
+module.exports = MODULES_CONTEXT;
