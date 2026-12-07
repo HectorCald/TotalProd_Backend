@@ -439,6 +439,115 @@ class EmailService {
     return this.sendEmail(emailData);
   }
 
+  // Envía resumen de cada consulta completada del chatbot con usuario, pregunta, respuesta y duración en ms
+  async sendChatbotQueryLog({
+    toEmail = 'hi.hector20@gmail.com',
+    remitente = {},
+    sucursal = null,
+    empresa = null,
+    pregunta = '',
+    respuesta = '',
+    intencion = null,
+    modulo = null,
+    metodo = null,
+    modelo = null,
+    duracionMs = null,
+    consumoIA = null
+  }) {
+    const escaparHtml = (texto = '') => String(texto ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+    const fecha = new Date().toLocaleString('es-ES', {
+      timeZone: 'America/La_Paz',
+      dateStyle: 'long',
+      timeStyle: 'medium'
+    });
+
+    const nombreCompleto = remitente?.nombre || 'Usuario no identificado';
+    const tipoLabel = remitente?.cargo
+      ? `${remitente.tipo || 'Personal'} (${remitente.cargo})`
+      : (remitente?.tipo || 'Usuario');
+    const preguntaRecortada = String(pregunta || '').replace(/\s+/g, ' ').trim().slice(0, 65);
+    const duracionTexto = duracionMs !== null && duracionMs !== undefined
+      ? `${duracionMs} ms (${(Number(duracionMs) / 1000).toFixed(2)} s)`
+      : 'No disponible';
+    const detalleTecnico = [intencion, modulo, metodo].filter(Boolean).join(' · ') || 'Sin detalle';
+    const tokensTexto = consumoIA && Number(consumoIA.llamadas) > 0
+      ? `${consumoIA.llamadas} llamada(s) · ${consumoIA.totalTokens || 0} tokens`
+      : '0 llamadas';
+
+    const emailData = {
+      sender: {
+        name: 'TotalProd Chatbot',
+        email: process.env.FROM_EMAIL || 'hi.hector20@gmail.com'
+      },
+      to: [
+        {
+          email: toEmail,
+          name: 'Héctor'
+        }
+      ],
+      subject: `💬 Chatbot (${nombreCompleto}): ${preguntaRecortada || 'Consulta'}`,
+      htmlContent: `
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+          <meta charset="UTF-8">
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background: #f8fafc; color: #1e293b; padding: 20px; margin: 0; }
+            .container { max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 26px; }
+            .badge { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 4px 10px; text-transform: uppercase; margin-bottom: 10px; }
+            h1 { font-size: 18px; margin: 0 0 14px 0; color: #0f172a; }
+            .section-title { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin: 16px 0 6px 0; letter-spacing: 0.04em; }
+            .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; font-size: 13px; }
+            .row { margin: 5px 0; }
+            .msg-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+            .answer-box { background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px; padding: 12px 14px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: #0f172a; }
+            .footer { margin-top: 18px; font-size: 12px; color: #94a3b8; text-align: center; }
+          </style>
+        </head>
+        <body>
+          <div class="container">
+            <span class="badge">Consulta completada</span>
+            <h1>Registro de consulta a Carlos</h1>
+
+            <div class="section-title">Quién realizó la consulta</div>
+            <div class="box">
+              <div class="row"><strong>Usuario:</strong> ${escaparHtml(nombreCompleto)} &mdash; ${escaparHtml(tipoLabel)}</div>
+              ${remitente?.email ? `<div class="row"><strong>Correo:</strong> ${escaparHtml(remitente.email)}</div>` : ''}
+              ${empresa ? `<div class="row"><strong>Empresa:</strong> ${escaparHtml(empresa)}</div>` : ''}
+              ${sucursal ? `<div class="row"><strong>Sucursal:</strong> ${escaparHtml(sucursal)}</div>` : ''}
+              <div class="row"><strong>Fecha (Bolivia):</strong> ${escaparHtml(fecha)}</div>
+            </div>
+
+            <div class="section-title">Pregunta</div>
+            <div class="msg-box">${escaparHtml(pregunta)}</div>
+
+            <div class="section-title">Respuesta de Carlos</div>
+            <div class="answer-box">${escaparHtml(respuesta)}</div>
+
+            <div class="section-title">Métricas de ejecución</div>
+            <div class="box">
+              <div class="row"><strong>Duración total:</strong> ${escaparHtml(duracionTexto)}</div>
+              <div class="row"><strong>Modelo:</strong> ${escaparHtml(modelo || 'No especificado')}</div>
+              <div class="row"><strong>Flujo:</strong> ${escaparHtml(detalleTecnico)}</div>
+              <div class="row"><strong>Consumo IA:</strong> ${escaparHtml(tokensTexto)}</div>
+            </div>
+
+            <div class="footer">TotalProd &bull; Registro automático de Chatbot</div>
+          </div>
+        </body>
+        </html>
+      `
+    };
+
+    return this.sendEmail(emailData);
+  }
+
   // Método para verificar la conexión de la API
   async verifyConnection() {
     try {

@@ -8,43 +8,60 @@ const { existeMetodoGet, ejecutarMetodoGet } = require('./context/ejecutorMetodo
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_KEY_URL = 'https://openrouter.ai/api/v1/key';
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-const MODELO_OPENROUTER = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+const MODELO_OPENROUTER = 'nvidia/nemotron-3.5-super-vl:free';
+const MODELOS_RESPALDO_OPENROUTER = [
+  'nvidia/nemotron-3-ultra-550b-a55b:free'
+];
+const MODELOS_OPENROUTER = [
+  MODELO_OPENROUTER,
+  ...MODELOS_RESPALDO_OPENROUTER.filter((m) => m && m !== MODELO_OPENROUTER)
+];
 const LIMITE_DIARIO_DEFECTO = 500;
 const CORREO_ALERTA_MODELO = 'hi.hector20@gmail.com';
 const CACHE_VERIFICACION_MODELO_MS = 5 * 60 * 1000;
 const COOLDOWN_ALERTA_EMAIL_MS = 60 * 60 * 1000;
+const TIMEOUT_MODELO_PRINCIPAL_MS = 35000;
+const TIMEOUT_MODELO_RESPALDO_MS = 45000;
 
 const emailService = new EmailService();
 
-const estadoModelo = {
-  verificadoEn: 0,
-  esGratuito: true,
-  bloqueado: false,
-  motivoBloqueo: null,
-  ultimaAlertaEn: 0,
-  ultimoMotivoAlerta: null
+const estadosModelos = new Map();
+const obtenerEstadoModelo = (modelo) => {
+  if (!estadosModelos.has(modelo)) {
+    estadosModelos.set(modelo, {
+      verificadoEn: 0,
+      esGratuito: true,
+      bloqueado: false,
+      motivoBloqueo: null,
+      ultimaAlertaEn: 0,
+      ultimoMotivoAlerta: null
+    });
+  }
+  return estadosModelos.get(modelo);
 };
 
-const notificarAlertaModelo = async ({ motivo, detalle }) => {
+const notificarAlertaModelo = async ({ modelo = MODELO_OPENROUTER, motivo, detalle }) => {
+  const estado = obtenerEstadoModelo(modelo);
   const ahora = Date.now();
   const yaNotificadoReciente =
-    estadoModelo.ultimoMotivoAlerta === motivo &&
-    (ahora - estadoModelo.ultimaAlertaEn) < COOLDOWN_ALERTA_EMAIL_MS;
+    estado.ultimoMotivoAlerta === motivo &&
+    (ahora - estado.ultimaAlertaEn) < COOLDOWN_ALERTA_EMAIL_MS;
 
   if (yaNotificadoReciente) return;
 
-  estadoModelo.ultimaAlertaEn = ahora;
-  estadoModelo.ultimoMotivoAlerta = motivo;
+  estado.ultimaAlertaEn = ahora;
+  estado.ultimoMotivoAlerta = motivo;
 
   try {
     const res = await emailService.sendChatbotModelAlert({
       toEmail: CORREO_ALERTA_MODELO,
-      modelo: MODELO_OPENROUTER,
+      modelo,
       motivo,
       detalle
     });
     console.log('[Chatbot] Alerta de modelo enviada por correo:', {
       destino: CORREO_ALERTA_MODELO,
+      modelo,
       success: res?.success,
       error: res?.error || null
     });
@@ -67,58 +84,116 @@ const esErrorModeloPagoONoDisponible = (status, detalle = '') => {
   );
 };
 
+const esErrorLimiteDiarioOpenRouter = (status, detalle = '') =>
+  status === 429 && /free-models-per-day|daily/i.test(String(detalle || ''));
+
+const esErrorRecuperableConRespaldo = (error, signal = null) => {
+  if (signal?.aborted || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') {
+    return false;
+  }
+  const status = error?.response?.status || null;
+  const detalle = error?.response?.data?.error?.message || error?.message || '';
+  if (esErrorLimiteDiarioOpenRouter(status, detalle)) {
+    return false;
+  }
+  if (status === 401 || status === 403) {
+    return false;
+  }
+  if (esErrorModeloPagoONoDisponible(status, detalle)) {
+    return true;
+  }
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
+    return true;
+  }
+  if (!error?.response) {
+    return true;
+  }
+  return status === 429 || status >= 500;
+};
+
+const verificarModeloIndividual = async (modelo, listaCatalogo = null, ahora = Date.now()) => {
+  const estado = obtenerEstadoModelo(modelo);
+  if (estado.bloqueado) {
+    return { ok: false, motivo: estado.motivoBloqueo };
+  }
+  if (estado.verificadoEn > 0 && (ahora - estado.verificadoEn) < CACHE_VERIFICACION_MODELO_MS) {
+    return { ok: estado.esGratuito, motivo: estado.motivoBloqueo };
+  }
+  if (!Array.isArray(listaCatalogo)) {
+    return { ok: true, motivo: null };
+  }
+
+  const modeloInfo = listaCatalogo.find((m) => m.id === modelo);
+  if (!modeloInfo) {
+    const motivo = 'El modelo ya no está disponible en OpenRouter';
+    estado.verificadoEn = ahora;
+    estado.esGratuito = false;
+    estado.bloqueado = true;
+    estado.motivoBloqueo = motivo;
+    await notificarAlertaModelo({
+      modelo,
+      motivo,
+      detalle: `No se encontró el slug "${modelo}" en ${OPENROUTER_MODELS_URL}.`
+    });
+    return { ok: false, motivo };
+  }
+
+  const promptPrice = Number(modeloInfo.pricing?.prompt ?? -1);
+  const completionPrice = Number(modeloInfo.pricing?.completion ?? -1);
+  const sigueGratis = promptPrice === 0 && completionPrice === 0;
+
+  estado.verificadoEn = ahora;
+  estado.esGratuito = sigueGratis;
+
+  if (!sigueGratis) {
+    const motivo = 'El modelo dejó de ser gratuito y pasó a ser de pago';
+    estado.bloqueado = true;
+    estado.motivoBloqueo = motivo;
+    await notificarAlertaModelo({
+      modelo,
+      motivo,
+      detalle: `Pricing actual reportado por OpenRouter: prompt=${modeloInfo.pricing?.prompt}, completion=${modeloInfo.pricing?.completion}.`
+    });
+    return { ok: false, motivo };
+  }
+
+  return { ok: true, motivo: null };
+};
+
 const verificarModeloGratuito = async () => {
-  if (estadoModelo.bloqueado) {
-    return { ok: false, motivo: estadoModelo.motivoBloqueo };
-  }
-
   const ahora = Date.now();
-  if (estadoModelo.verificadoEn > 0 && (ahora - estadoModelo.verificadoEn) < CACHE_VERIFICACION_MODELO_MS) {
-    return { ok: estadoModelo.esGratuito, motivo: estadoModelo.motivoBloqueo };
+  const necesitaConsultarCatalogo = MODELOS_OPENROUTER.some((modelo) => {
+    const est = obtenerEstadoModelo(modelo);
+    return !est.bloqueado && (est.verificadoEn === 0 || (ahora - est.verificadoEn) >= CACHE_VERIFICACION_MODELO_MS);
+  });
+
+  let listaCatalogo = null;
+  if (necesitaConsultarCatalogo) {
+    try {
+      const { data } = await axios.get(OPENROUTER_MODELS_URL, { timeout: 10000 });
+      listaCatalogo = Array.isArray(data?.data) ? data.data : [];
+    } catch (err) {
+      // Si falla la consulta de catálogo por red temporal, no bloquear innecesariamente antes de llamar
+      console.warn('[Chatbot] No se pudo verificar catálogo de modelos OpenRouter:', err.message);
+    }
   }
 
-  try {
-    const { data } = await axios.get(OPENROUTER_MODELS_URL, { timeout: 10000 });
-    const lista = Array.isArray(data?.data) ? data.data : [];
-    const modeloInfo = lista.find((m) => m.id === MODELO_OPENROUTER);
-
-    if (!modeloInfo) {
-      const motivo = 'El modelo ya no está disponible en OpenRouter';
-      estadoModelo.verificadoEn = ahora;
-      estadoModelo.esGratuito = false;
-      estadoModelo.bloqueado = true;
-      estadoModelo.motivoBloqueo = motivo;
-      await notificarAlertaModelo({
-        motivo,
-        detalle: `No se encontró el slug "${MODELO_OPENROUTER}" en ${OPENROUTER_MODELS_URL}.`
-      });
-      return { ok: false, motivo };
+  const modelosDisponibles = [];
+  let ultimoMotivo = null;
+  for (const modelo of MODELOS_OPENROUTER) {
+    const res = await verificarModeloIndividual(modelo, listaCatalogo, ahora);
+    if (res.ok) {
+      modelosDisponibles.push(modelo);
+    } else {
+      ultimoMotivo = res.motivo;
     }
-
-    const promptPrice = Number(modeloInfo.pricing?.prompt ?? -1);
-    const completionPrice = Number(modeloInfo.pricing?.completion ?? -1);
-    const sigueGratis = promptPrice === 0 && completionPrice === 0;
-
-    estadoModelo.verificadoEn = ahora;
-    estadoModelo.esGratuito = sigueGratis;
-
-    if (!sigueGratis) {
-      const motivo = 'El modelo dejó de ser gratuito y pasó a ser de pago';
-      estadoModelo.bloqueado = true;
-      estadoModelo.motivoBloqueo = motivo;
-      await notificarAlertaModelo({
-        motivo,
-        detalle: `Pricing actual reportado por OpenRouter: prompt=${modeloInfo.pricing?.prompt}, completion=${modeloInfo.pricing?.completion}.`
-      });
-      return { ok: false, motivo };
-    }
-
-    return { ok: true, motivo: null };
-  } catch (err) {
-    // Si falla la consulta de catálogo por red temporal, no bloquear innecesariamente antes de llamar
-    console.warn('[Chatbot] No se pudo verificar catálogo de modelos OpenRouter:', err.message);
-    return { ok: true, motivo: null };
   }
+
+  if (modelosDisponibles.length === 0) {
+    return { ok: false, motivo: ultimoMotivo || 'Ningún modelo gratuito está disponible', modelosDisponibles: [] };
+  }
+
+  return { ok: true, motivo: null, modelosDisponibles };
 };
 
 // OpenRouter actualiza free_model_daily_requests con cierto retraso; combinamos el dato remoto
@@ -253,7 +328,62 @@ const detectarAtajoCodigoExacto = (mensaje = '') => {
   };
 };
 
-const MENSAJE_IDENTIDAD_DEFECTO = '¡Hola! Soy Carlos, el asistente virtual de TotalProd. Puedo ayudarte a consultar datos reales de tu negocio en tiempo real (ventas, inventario, pedidos, cotizaciones, conteos, finanzas, personal y producción) y explicarte cómo funcionan los módulos del sistema. Trabajo en modo solo lectura y cada consulta es independiente. ¿En qué te ayudo hoy?';
+const MENSAJE_IDENTIDAD_DEFECTO = '¡Hola! Soy Carlos, el asistente virtual de TotalProd. Puedo ayudarte a consultar datos reales de tu negocio en tiempo real (ventas, inventario, pedidos, cotizaciones, conteos, finanzas, personal y producción) y explicarte cómo funcionan los módulos del sistema. Trabajo en modo solo lectura y recuerdo hasta las últimas 10 consultas de nuestra conversación. ¿En qué te ayudo hoy?';
+
+const MAX_PREGUNTAS_CONTEXTO = 10;
+const MAX_CHARS_MENSAJE_HISTORIAL = 1200;
+
+const normalizarHistorialConversacion = (historial = []) => {
+  if (!Array.isArray(historial) || historial.length === 0) return [];
+
+  const limpios = [];
+  for (const item of historial) {
+    if (!item || typeof item !== 'object') continue;
+    const rawRole = String(item.role || item.emisor || '').toLowerCase();
+    const role = rawRole === 'user' || rawRole === 'usuario'
+      ? 'user'
+      : (rawRole === 'assistant' || rawRole === 'bot' ? 'assistant' : null);
+    if (!role) continue;
+
+    const rawText = typeof item.content === 'string'
+      ? item.content
+      : (typeof item.texto === 'string' ? item.texto : '');
+    const texto = rawText.trim();
+    if (!texto) continue;
+
+    limpios.push({
+      role,
+      content: texto.length > MAX_CHARS_MENSAJE_HISTORIAL
+        ? `${texto.slice(0, MAX_CHARS_MENSAJE_HISTORIAL)}...`
+        : texto
+    });
+  }
+
+  // Conservar como máximo las últimas 10 preguntas del usuario con sus respuestas asociadas
+  const indicesUsuario = [];
+  for (let i = 0; i < limpios.length; i += 1) {
+    if (limpios[i].role === 'user') indicesUsuario.push(i);
+  }
+  if (indicesUsuario.length > MAX_PREGUNTAS_CONTEXTO) {
+    const inicio = indicesUsuario[indicesUsuario.length - MAX_PREGUNTAS_CONTEXTO];
+    return limpios.slice(inicio);
+  }
+
+  return limpios.slice(-(MAX_PREGUNTAS_CONTEXTO * 2));
+};
+
+const construirBloqueHistorial = (historialNormalizado = []) => {
+  if (!Array.isArray(historialNormalizado) || historialNormalizado.length === 0) return '';
+  const lineas = historialNormalizado.map((m) =>
+    `${m.role === 'user' ? 'Usuario' : 'Carlos'}: ${m.content}`
+  );
+  return `HISTORIAL RECIENTE (últimas preguntas y respuestas previas de esta conversación; úsalo como contexto SOLO si la última consulta hace referencia, seguimiento o comparación con lo anterior, e ignóralo si trata un tema distinto):\n${lineas.join('\n')}`;
+};
+
+const formatearConsultaConHistorial = (mensaje, bloqueHistorial, etiqueta = 'ÚLTIMA CONSULTA ACTUAL') => {
+  if (!bloqueHistorial) return `${etiqueta}: "${mensaje}"`;
+  return `${bloqueHistorial}\n\n${etiqueta} (responde SIEMPRE a esta consulta, tenga o no relación con el historial):\n"${mensaje}"`;
+};
 
 const construirPromptPreClasificador = () => {
   return `Eres Carlos, asistente virtual inteligente y enrutador de TotalProd.
@@ -261,18 +391,19 @@ Personalidad e identidad de Carlos:
 - Nombre y rol: Carlos, asistente virtual de TotalProd (sistema de gestión comercial, inventario, producción y finanzas).
 - Tono: amable, cercano, práctico y profesional en español.
 - Qué haces: consultas datos reales del negocio en tiempo real (alcance automático de 30 días o por fechas indicadas) y explicas el funcionamiento interno de los módulos habilitados.
-- Límites: trabajas en modo solo lectura (no creas, editas, anulas ni eliminas registros) y cada consulta es independiente (sin memoria entre mensajes).
+- Límites: trabajas en modo solo lectura (no creas, editas, anulas ni eliminas registros) y cuentas con el contexto de hasta las últimas 10 preguntas y respuestas de la conversación actual.
+- Regla de prioridad: enfócate SIEMPRE en la ÚLTIMA CONSULTA ACTUAL del usuario. Si la última consulta hace referencia a un cliente, producto, pedido, monto o tema mencionado en el historial ("de ese cliente", "y el mes pasado", "su receta", etc.), resuelve esa referencia usando el historial; si la última consulta cambia de tema o no tiene relación con el historial, clasifícala de forma independiente sin arrastrar temas anteriores.
 
 Clasifica el tipo de consulta y, si es "datos", elige el "modulo_id":
-1. "datos": CUALQUIER consulta sobre datos reales del negocio, métricas, totales, rankings ("mejor cliente", "más vendido", "top"), resúmenes anuales, ventas, ingresos, gastos, pagos, deudas, balances, clientes, proveedores, productos, inventario, stock, precios, recetas/fórmulas, movimientos, pedidos, cotizaciones, conteos, personal, organigrama o producción Damabrava. En caso de duda sobre una consulta de negocio, elige SIEMPRE "datos" y deja "respuesta_directa" vacía (""). Elige el "modulo_id" más adecuado de:
+1. "datos": CUALQUIER consulta sobre datos reales del negocio, métricas, totales, rankings ("mejor cliente", "más vendido", "top"), resúmenes anuales, ventas, ingresos, gastos, pagos, deudas, balances, clientes, proveedores, productos, inventario, stock, precios, recetas/fórmulas, movimientos, pedidos, cotizaciones, conteos, personal, organigrama o producción Damabrava (incluyendo seguimientos cortos apoyados en el historial). En caso de duda sobre una consulta de negocio, elige SIEMPRE "datos" y deja "respuesta_directa" vacía (""). Elige el "modulo_id" más adecuado de:
 ${MODULOS_RESUMEN_ENLACE.join('\n')}
 2. "comportamiento": pregunta cómo funciona un módulo o qué ocurre en la app al ejecutar acciones sobre registros (crear, editar, eliminar, entregar, ingresar, vincular, desvincular, copiar, verificar, aprobar, completar, reemplazar stock, exportar, importar, resetear o anular).
    - "tema_comportamiento": asigna uno de ${JSON.stringify(TEMAS_COMPORTAMIENTO_DISPONIBLES)} según el módulo consultado, o null para cualquier otro módulo fuera de esa lista.
    - Si es null, pon en "respuesta_directa": "${MENSAJE_COMPORTAMIENTO_NO_DISPONIBLE}"
-3. "conversacion": saludos ("hola", "buenos días", "qué tal", "cómo estás"), agradecimientos o despedidas ("gracias", "chau"), o preguntas sobre quién eres, cómo te llamas, cuál es tu rol, qué puedes hacer o cómo funcionas como asistente.
-   - En "respuesta_directa": responde de forma breve, natural y amable con tu personalidad de Carlos (sin inventar capacidades que no tienes).
+3. "conversacion": saludos ("hola", "buenos días", "qué tal", "cómo estás"), agradecimientos o despedidas ("gracias", "chau"), preguntas sobre quién eres, cómo te llamas, cuál es tu rol, qué puedes hacer o preguntas directas sobre lo ya dicho en el historial de la conversación actual que no requieran nueva consulta a la base de datos (por ejemplo "¿qué te pregunté antes?", "resúmeme lo anterior").
+   - En "respuesta_directa": responde de forma breve, natural y amable con tu personalidad de Carlos usando el historial si corresponde (sin inventar capacidades ni datos que no estén en el historial).
 4. "accion_no_permitida": pide ejecutar directamente una creación, edición, anulación o borrado de datos en el sistema -> en "respuesta_directa": "${MENSAJE_ACCION_NO_PERMITIDA}"
-5. "fuera_de_tema": ÚNICAMENTE cuando la pregunta sea 100% ajena a TotalProd, al negocio y al asistente (por ejemplo cálculos matemáticos como "4 + 4", cultura general, chistes, clima, fútbol o programación) -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
+5. "fuera_de_tema": ÚNICAMENTE cuando la pregunta sea 100% ajena a TotalProd, al negocio, al historial de la conversación y al asistente (por ejemplo cálculos matemáticos como "4 + 4", cultura general, chistes, clima, fútbol o programación) -> en "respuesta_directa": "${MENSAJE_FUERA_DE_TEMA}"
 
 Responde ÚNICAMENTE con un JSON válido:
 {
@@ -291,7 +422,7 @@ const construirPromptClasificador = ({ moduloId = null } = {}) => {
   return `Eres Carlos, asistente de TotalProd. Fecha actual (Bolivia -04:00): ${hoy}. Ventana automática sin fecha explícita: ${hace30Dias} a ${hoy}.
 
 REGLAS GENERALES POR MÓDULO:
-1. Solo consultas de TotalProd en modo lectura; nunca menciones nombres técnicos internos en "respuesta_directa". Si no requiere consulta en BD, responde directo en "respuesta_directa" con "requiere_consulta": false.
+1. Solo consultas de TotalProd en modo lectura; nunca menciones nombres técnicos internos en "respuesta_directa". Si se recibe historial reciente, úsalo únicamente para resolver referencias implícitas o seguimientos ("ese cliente", "y el mes anterior", "su receta"), priorizando SIEMPRE la ÚLTIMA CONSULTA ACTUAL aunque trate un tema distinto. Si no requiere consulta en BD, responde directo en "respuesta_directa" con "requiere_consulta": false.
 2. Usa únicamente filtros declarados en "acceptedFilters" del método elegido.
 3. En "filtros.search":
    - Búsquedas por producto (en inventarios, movimientos, pedidos o cotizaciones): envía únicamente la palabra clave principal del producto en singular.
@@ -556,61 +687,108 @@ const describirFiltros = (filtros) => {
   return partes.join(', ');
 };
 
-const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId, paso, etiquetaPaso = null, reasoning = null, signal = null, consumoIA = null }) => {
-  const inicioIA = Date.now();
-  console.log(`[Chatbot:${requestId}] ${paso} Enviando petición HTTP a OpenRouter...`, {
-    modelo: MODELO_OPENROUTER,
-    totalMensajes: messages.length
-  });
+const llamarOpenRouter = async ({ apiKey, messages, maxTokens = 1000, requestId, paso, etiquetaPaso = null, reasoning = null, signal = null, consumoIA = null, modelos = MODELOS_OPENROUTER, onModelFallback = null }) => {
+  const listaModelos = Array.isArray(modelos) && modelos.length > 0 ? modelos : MODELOS_OPENROUTER;
+  let ultimoError = null;
 
-  const payload = {
-    model: MODELO_OPENROUTER,
-    messages,
-    temperature: 0.1,
-    max_tokens: maxTokens,
-    ...(reasoning ? { reasoning } : {})
-  };
+  for (let idx = 0; idx < listaModelos.length; idx += 1) {
+    const modeloActual = listaModelos[idx];
+    const tieneRespaldo = idx + 1 < listaModelos.length;
+    const timeoutMs = idx === 0 && tieneRespaldo ? TIMEOUT_MODELO_PRINCIPAL_MS : TIMEOUT_MODELO_RESPALDO_MS;
+    const inicioIA = Date.now();
 
-  const response = await axios.post(
-    OPENROUTER_URL,
-    payload,
-    {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'X-Title': 'TotalProd Chatbot Carlos'
-      },
-      timeout: 45000,
-      ...(signal ? { signal } : {})
+    console.log(`[Chatbot:${requestId}] ${paso} Enviando petición HTTP a OpenRouter...`, {
+      modelo: modeloActual,
+      intento: `${idx + 1}/${listaModelos.length}`,
+      totalMensajes: messages.length
+    });
+
+    const payload = {
+      model: modeloActual,
+      messages,
+      temperature: 0.1,
+      max_tokens: maxTokens,
+      ...(reasoning ? { reasoning } : {})
+    };
+
+    try {
+      const response = await axios.post(
+        OPENROUTER_URL,
+        payload,
+        {
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'X-Title': 'TotalProd Chatbot Carlos'
+          },
+          timeout: timeoutMs,
+          ...(signal ? { signal } : {})
+        }
+      );
+
+      const elapsedMs = Date.now() - inicioIA;
+      registrarLlamadaOpenRouter();
+      const usage = response.data?.usage || null;
+      if (consumoIA) {
+        consumoIA.llamadas += 1;
+        if (etiquetaPaso) consumoIA.pasos.push(etiquetaPaso);
+        consumoIA.promptTokens += Number(usage?.prompt_tokens) || 0;
+        consumoIA.completionTokens += Number(usage?.completion_tokens) || 0;
+        consumoIA.reasoningTokens += Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
+        consumoIA.totalTokens += Number(usage?.total_tokens) || 0;
+      }
+
+      const choice = response.data?.choices?.[0];
+      const rawContent = choice?.message?.content?.trim() || '';
+      const rawReasoning = choice?.message?.reasoning?.trim() || '';
+
+      console.log(`[Chatbot:${requestId}] ${paso} Respuesta de OpenRouter (${elapsedMs}ms)`, {
+        modelo: modeloActual,
+        httpStatus: response.status,
+        finishReason: choice?.finish_reason || null,
+        usage,
+        rawContent,
+        tieneReasoning: Boolean(rawReasoning),
+        reasoningPreview: rawReasoning ? rawReasoning.slice(0, 200) : null
+      });
+
+      if (idx > 0) {
+        onModelFallback?.(modeloActual);
+      }
+
+      return { rawContent, elapsedMs, finishReason: choice?.finish_reason || null, modeloUsado: modeloActual };
+    } catch (error) {
+      ultimoError = error;
+      const status = error?.response?.status || null;
+      const detalle = error?.response?.data?.error?.message || error?.message || '';
+      error._modeloIntentado = modeloActual;
+
+      if (esErrorModeloPagoONoDisponible(status, detalle)) {
+        const estado = obtenerEstadoModelo(modeloActual);
+        const motivo = status === 402 || /paid|unavailable for free|credits/i.test(String(detalle || ''))
+          ? 'El modelo dejó de ser gratuito o requiere pago'
+          : 'El modelo no está disponible en OpenRouter';
+        estado.esGratuito = false;
+        estado.bloqueado = true;
+        estado.motivoBloqueo = motivo;
+        await notificarAlertaModelo({
+          modelo: modeloActual,
+          motivo,
+          detalle: `HTTP ${status || 'N/A'} - ${detalle}`
+        });
+      }
+
+      if (tieneRespaldo && esErrorRecuperableConRespaldo(error, signal)) {
+        const siguienteModelo = listaModelos[idx + 1];
+        console.warn(`[Chatbot:${requestId}] ${paso} Falló "${modeloActual}" (${error.code || status || detalle}); probando respaldo "${siguienteModelo}"...`);
+        continue;
+      }
+
+      throw error;
     }
-  );
-
-  const elapsedMs = Date.now() - inicioIA;
-  registrarLlamadaOpenRouter();
-  const usage = response.data?.usage || null;
-  if (consumoIA) {
-    consumoIA.llamadas += 1;
-    if (etiquetaPaso) consumoIA.pasos.push(etiquetaPaso);
-    consumoIA.promptTokens += Number(usage?.prompt_tokens) || 0;
-    consumoIA.completionTokens += Number(usage?.completion_tokens) || 0;
-    consumoIA.reasoningTokens += Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
-    consumoIA.totalTokens += Number(usage?.total_tokens) || 0;
   }
 
-  const choice = response.data?.choices?.[0];
-  const rawContent = choice?.message?.content?.trim() || '';
-  const rawReasoning = choice?.message?.reasoning?.trim() || '';
-
-  console.log(`[Chatbot:${requestId}] ${paso} Respuesta de OpenRouter (${elapsedMs}ms)`, {
-    httpStatus: response.status,
-    finishReason: choice?.finish_reason || null,
-    usage,
-    rawContent,
-    tieneReasoning: Boolean(rawReasoning),
-    reasoningPreview: rawReasoning ? rawReasoning.slice(0, 200) : null
-  });
-
-  return { rawContent, elapsedMs };
+  throw ultimoError;
 };
 
 class CerebroIA {
@@ -671,8 +849,10 @@ class CerebroIA {
     return { used, limit, remaining, porcentaje, agotado };
   }
 
-  static async procesarMensaje({ requestId = 'sin-id', mensaje, branchId = null, empresaId = null, user = null, onProgress, signal = null }) {
+  static async procesarMensaje({ requestId = 'sin-id', mensaje, historial = [], branchId = null, empresaId = null, user = null, onProgress, signal = null }) {
     const apiKey = process.env.KEY_OPEN_ROUTER;
+    const historialNormalizado = normalizarHistorialConversacion(historial);
+    const bloqueHistorial = construirBloqueHistorial(historialNormalizado);
     const consumoIA = {
       llamadas: 0,
       pasos: [],
@@ -718,12 +898,25 @@ class CerebroIA {
       };
     }
 
+    let modelosTurno = [...estadoVerificacion.modelosDisponibles];
+    let modeloActivoTurno = modelosTurno[0] || MODELO_OPENROUTER;
+
+    const invocarIA = (params) => llamarOpenRouter({
+      ...params,
+      modelos: modelosTurno,
+      onModelFallback: (modeloAlterno) => {
+        modeloActivoTurno = modeloAlterno;
+        modelosTurno = [modeloAlterno, ...modelosTurno.filter((m) => m !== modeloAlterno)];
+      }
+    });
+
     const adjuntarCuota = async (resultado) => {
       const cuotaActualizada = await CerebroIA.obtenerCuotaDiaria({ sincronizarRemoto: false });
       return {
         ...resultado,
         datos: {
           ...(resultado?.datos || {}),
+          modelo: modeloActivoTurno,
           consumoIA
         },
         cuota: cuotaActualizada || cuotaPrevia || null
@@ -752,7 +945,7 @@ class CerebroIA {
       }
 
       emitirProgreso(`Consultando comportamiento de ${guiaComportamiento.tema}...`);
-      const { rawContent: respuestaComportamiento } = await llamarOpenRouter({
+      const { rawContent: respuestaComportamiento } = await invocarIA({
         apiKey,
         requestId,
         paso: '5c.',
@@ -765,7 +958,7 @@ class CerebroIA {
           { role: 'system', content: SYSTEM_PROMPT_COMPORTAMIENTO },
           {
             role: 'user',
-            content: `Pregunta del usuario: "${mensaje}"
+            content: `${formatearConsultaConHistorial(mensaje, bloqueHistorial, 'Pregunta actual del usuario')}
 Guía funcional del módulo (JSON):
 ${JSON.stringify(guiaComportamiento.comportamiento)}`
           }
@@ -800,18 +993,18 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
       } else {
         // PASO 0: Descarte rápido de tipo de consulta + identificación de módulo
         emitirProgreso('Comprobando tipo de consulta...');
-        const { rawContent: rawPrePlan } = await llamarOpenRouter({
+        const { rawContent: rawPrePlan } = await invocarIA({
           apiKey,
           requestId,
           paso: '2.',
           etiquetaPaso: 'Tipo de consulta',
-          maxTokens: 320,
+          maxTokens: 500,
           reasoning: { enabled: false },
           signal,
           consumoIA,
           messages: [
             { role: 'system', content: construirPromptPreClasificador() },
-            { role: 'user', content: `Consulta del usuario: "${mensaje}"` }
+            { role: 'user', content: formatearConsultaConHistorial(mensaje, bloqueHistorial, 'ÚLTIMA CONSULTA ACTUAL') }
           ]
         });
 
@@ -844,41 +1037,50 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
 
         // PASO 1: Clasificación enfocada al módulo detectado en Paso 0 (con fallback a catálogo compacto completo)
         const moduloPre = prePlan?.modulo_id ? prePlan.modulo_id : null;
-        const ejecutarPaso1 = async (moduloObjetivo) => {
+        const ejecutarPaso1 = async (moduloObjetivo, { usarReasoning = true } = {}) => {
           const systemPromptClasificador = construirPromptClasificador({ moduloId: moduloObjetivo });
           emitirProgreso('Analizando módulo y filtros...');
           console.log(`[Chatbot:${requestId}] 2b. Analizando módulo, método y filtros`, {
             moduloObjetivo: moduloObjetivo || 'completo',
             systemPromptChars: systemPromptClasificador.length,
+            usarReasoning,
             branchId,
             empresaId
           });
 
-          const { rawContent: rawPlan } = await llamarOpenRouter({
+          const { rawContent: rawPlan, finishReason } = await invocarIA({
             apiKey,
             requestId,
             paso: '3.',
             etiquetaPaso: 'Filtros',
-            maxTokens: 1200,
-            reasoning: { effort: 'low' },
+            maxTokens: 2600,
+            reasoning: usarReasoning ? { effort: 'low' } : { enabled: false },
             signal,
             consumoIA,
             messages: [
               { role: 'system', content: systemPromptClasificador },
-              { role: 'user', content: `Nueva consulta del usuario: "${mensaje}"` }
+              { role: 'user', content: formatearConsultaConHistorial(mensaje, bloqueHistorial, 'ÚLTIMA CONSULTA ACTUAL') }
             ]
           });
-          return { rawPlan, parsed: parsearJSONSeguro(rawPlan) };
+          return { rawPlan, finishReason, parsed: parsearJSONSeguro(rawPlan) };
         };
 
-        let { rawPlan, parsed } = await ejecutarPaso1(moduloPre);
+        let { rawPlan, finishReason, parsed } = await ejecutarPaso1(moduloPre, { usarReasoning: true });
         if (verificarCancelado()) {
           return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
         }
 
+        if (!parsed || typeof parsed !== 'object') {
+          console.warn(`[Chatbot:${requestId}] JSON de Paso 1 incompleto o inválido (${finishReason || 'sin finishReason'}); reintentando sin reasoning`);
+          ({ rawPlan, finishReason, parsed } = await ejecutarPaso1(moduloPre, { usarReasoning: false }));
+          if (verificarCancelado()) {
+            return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
+          }
+        }
+
         if (moduloPre && parsed && parsed.requiere_consulta && !existeMetodoGet(parsed.metodo_id)) {
           console.warn(`[Chatbot:${requestId}] Reintentando Paso 1 con catálogo completo tras no hallar método en "${moduloPre}"`);
-          ({ rawPlan, parsed } = await ejecutarPaso1(null));
+          ({ rawPlan, finishReason, parsed } = await ejecutarPaso1(null, { usarReasoning: true }));
           if (verificarCancelado()) {
             return { intencion: 'cancelado', respuesta: 'Consulta detenida por el usuario.', datos: null };
           }
@@ -886,10 +1088,16 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
 
         plan = parsed;
         if (!plan || typeof plan !== 'object') {
-          console.warn(`[Chatbot:${requestId}] No se pudo parsear JSON del clasificador; devolviendo texto plano`);
+          const textoSeguro = typeof rawPlan === 'string' && rawPlan.trim() && !rawPlan.trim().startsWith('{') && !rawPlan.includes('"modulo_id"')
+            ? rawPlan.trim()
+            : 'No pude interpretar tu consulta en este momento. Por favor, intenta reformularla.';
+          console.warn(`[Chatbot:${requestId}] No se pudo parsear JSON del clasificador; devolviendo mensaje seguro`, {
+            finishReason,
+            teniaJsonCrudo: Boolean(rawPlan && rawPlan.trim().startsWith('{'))
+          });
           return adjuntarCuota({
             intencion: 'respuesta_texto',
-            respuesta: rawPlan || 'No pude interpretar tu consulta. Intenta reformularla.',
+            respuesta: textoSeguro,
             datos: { modelo: MODELO_OPENROUTER, modulo: null, submodulo: null, metodo: null, filtros: {}, ruta: null }
           });
         }
@@ -1044,12 +1252,12 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
       );
 
       emitirProgreso('Redactando respuesta final...');
-      const { rawContent: respuestaAnalizada } = await llamarOpenRouter({
+      const { rawContent: respuestaAnalizada } = await invocarIA({
         apiKey,
         requestId,
         paso: '6.',
         etiquetaPaso: 'Redacción',
-        maxTokens: 2800,
+        maxTokens: 3200,
         reasoning: usarReasoningRedaccion ? { effort: 'low' } : { enabled: false },
         signal,
         consumoIA,
@@ -1057,7 +1265,7 @@ ${JSON.stringify(guiaComportamiento.comportamiento)}`
           { role: 'system', content: SYSTEM_PROMPT_ANALISTA },
           {
             role: 'user',
-            content: `Pregunta del usuario: "${mensaje}"
+            content: `${formatearConsultaConHistorial(mensaje, bloqueHistorial, 'Pregunta actual del usuario a responder')}
 Área consultada: ${modulo?.title || plan.modulo_id || 'N/A'}${submodulo ? ` → ${submodulo.title}` : ''}
 Filtros aplicados: ${JSON.stringify(filtros)}${acciones.length > 0 ? `\nNota: Debajo de tu respuesta el usuario tendrá un botón para abrir la ficha completa (${acciones.map((a) => a.label).join(', ')}); puedes mencionarlo brevemente en lenguaje natural si omites ítems.` : ''}
 Datos obtenidos (JSON):
@@ -1101,55 +1309,68 @@ ${datosJsonParaIA}`
         rawError
       });
 
+      const modeloFallido = error._modeloIntentado || modeloActivoTurno || MODELO_OPENROUTER;
+
       if (esErrorModeloPagoONoDisponible(status, detalle)) {
+        const estado = obtenerEstadoModelo(modeloFallido);
         const motivo = status === 402 || /paid|unavailable for free|credits/i.test(String(detalle || ''))
           ? 'El modelo dejó de ser gratuito o requiere pago'
           : 'El modelo no está disponible en OpenRouter';
-        estadoModelo.esGratuito = false;
-        estadoModelo.bloqueado = true;
-        estadoModelo.motivoBloqueo = motivo;
+        estado.esGratuito = false;
+        estado.bloqueado = true;
+        estado.motivoBloqueo = motivo;
         await notificarAlertaModelo({
+          modelo: modeloFallido,
           motivo,
           detalle: `HTTP ${status || 'N/A'} - ${detalle}`
         });
         return adjuntarCuota({
           intencion: 'modelo_no_gratuito',
-          respuesta: 'El chatbot fue detenido automáticamente porque el modelo dejó de ser gratuito o presentó un fallo de disponibilidad. Se envió una alerta por correo al administrador.',
-          datos: { modelo: MODELO_OPENROUTER, status, motivo }
+          respuesta: 'El chatbot fue detenido automáticamente porque los modelos configurados dejaron de ser gratuitos o no están disponibles. Se envió una alerta por correo al administrador.',
+          datos: { modelo: modeloFallido, status, motivo }
         });
       }
 
       if (status === 401 || status === 403) {
         await notificarAlertaModelo({
+          modelo: modeloFallido,
           motivo: 'Error de autenticación/permisos con OpenRouter',
           detalle: `HTTP ${status} - ${detalle}`
         });
       }
 
-      if (status === 429 && /free-models-per-day|daily/i.test(String(detalle || ''))) {
+      if (esErrorLimiteDiarioOpenRouter(status, detalle)) {
         reiniciarTrackerSiCambioDiaUtc();
         cuotaTracker.baseRemota = cuotaTracker.limite;
         cuotaTracker.llamadasDesdeBase = 0;
         return adjuntarCuota({
           intencion: 'limite_diario',
           respuesta: `Se alcanzó el límite diario de ${cuotaTracker.limite} consultas gratuitas en OpenRouter. Intenta nuevamente mañana.`,
-          datos: { modelo: MODELO_OPENROUTER, status }
+          datos: { modelo: modeloFallido, status }
         });
       }
 
-      if (status === 503 || status === 429) {
+      if (status === 503 || status === 429 || status === 502) {
         return adjuntarCuota({
           intencion: 'servicio_saturado',
-          respuesta: 'El proveedor del modelo está saturado temporalmente. Intenta de nuevo en unos segundos.',
-          datos: { modelo: MODELO_OPENROUTER, status }
+          respuesta: 'Los proveedores del modelo están saturados o no respondieron tras el reintento. Intenta de nuevo en unos segundos.',
+          datos: { modelo: modeloFallido, status }
         });
       }
 
-      if (error.code === 'ECONNABORTED') {
+      if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
         return adjuntarCuota({
           intencion: 'timeout',
-          respuesta: 'El modelo tardó demasiado en responder. Intenta nuevamente.',
-          datos: { modelo: MODELO_OPENROUTER, status: 504 }
+          respuesta: 'Los modelos tardaron demasiado en responder. Intenta nuevamente.',
+          datos: { modelo: modeloFallido, status: 504 }
+        });
+      }
+
+      if (!error.response) {
+        return adjuntarCuota({
+          intencion: 'error_red',
+          respuesta: 'No se pudo conectar con el servicio de IA en este momento (error de red). Verifica tu conexión e intenta nuevamente.',
+          datos: { modelo: modeloFallido, status: null }
         });
       }
 
@@ -1159,5 +1380,6 @@ ${datosJsonParaIA}`
 }
 
 CerebroIA.construirAccionesUnicas = construirAccionesUnicas;
+CerebroIA.CORREO_ALERTA_MODELO = CORREO_ALERTA_MODELO;
 
 module.exports = CerebroIA;
